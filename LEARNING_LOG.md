@@ -5,6 +5,7 @@ Interview questions are listed without answers so they can be practised.
 
 - [Block 0.2: Minimal build setup](#block-02-minimal-build-setup)
 - [Block 0.3: Learning documentation](#block-03-learning-documentation)
+- [Block 1.1: Domain models](#block-11-domain-models)
 
 ---
 
@@ -44,7 +45,7 @@ GoogleTest (provides main) ─────────────────�
 
 1. The version number is written once, in [CMakeLists.txt](CMakeLists.txt#L4).
 2. CMake passes it to the core library as `DAEE_VERSION`
-   ([src/core/CMakeLists.txt](src/core/CMakeLists.txt#L13)).
+   ([src/core/CMakeLists.txt](src/core/CMakeLists.txt#L14)).
 3. `version()` returns it ([version.cpp](src/core/src/version.cpp#L8)).
 4. The test checks it ([version_test.cpp](tests/unit/version_test.cpp#L8)).
 
@@ -156,3 +157,85 @@ also why the version number is written only in `CMakeLists.txt`.
 
 Without looking at the files, explain to someone where a new session would find
 the approval rule, the next block and the reason we chose a static library.
+
+---
+
+## Block 1.1: Domain models
+
+**Date:** 2026-12-28 · **Phase:** 1, Core workflow engine
+
+### The big idea
+
+A definition is a blueprint and an execution is a house built from it. This block
+adds only the blueprint: which tasks exist, what runs them and what they wait
+for. Status and output belong to an execution, which arrives in Block 1.5.
+
+### Key terms
+
+| Term | Meaning | In this project |
+|---|---|---|
+| Domain model | Types that represent the problem itself | [workflow_definition.hpp](src/core/include/daee/core/workflow_definition.hpp#L12) |
+| Strong type | A type that gives a plain value a specific meaning | `TaskId` instead of `std::string` |
+| Tag type | An empty type used only to tell others apart | `TaskIdTag` |
+| Invariant | Something always true about an object | A created `TaskId` holds valid text |
+| Value semantics | A copy is a separate object | Changing a copied workflow leaves the original alone |
+
+### How it works here
+
+Creating `TaskId::create("two words")`:
+
+1. [create()](src/core/include/daee/core/identifier.hpp#L35) receives the text.
+2. It calls [validate_identifier()](src/core/src/identifier.cpp#L17), which checks
+   for empty text, then length, then characters.
+3. The space is not allowed, so it returns `IdentifierError::invalid_character`.
+4. `create()` passes that error to the caller. No `TaskId` ever exists.
+
+With valid text, `create()` moves the string into a new `TaskId`. Validation
+takes O(n) time for n characters, and n is at most 128.
+
+### Struct or class?
+
+- `Identifier` is a **class** because it has a rule to protect. Its constructor
+  is private, so `create()` is the only way in.
+- `TaskDefinition` and `WorkflowDefinition` are **structs** because they only
+  group data. Their fields already protect themselves.
+
+### C++ features used
+
+- **Templates:** `Identifier<Tag>` is written once. The compiler generates a
+  separate type for each tag.
+- **`std::expected<T, E>`** holds either a value or an error. Calling `.value()`
+  on an error throws, so check it first.
+- **`std::move`** lets a string's contents be transferred instead of copied. It
+  does not move anything itself: it marks the object as safe to take from.
+- **`operator== = default`** compares every member.
+- **Designated initializers**, such as `.id = ...`, name the fields being set.
+- **`static_assert`** checks a fact during compilation.
+
+### Why we built it this way
+
+| Choice | Alternative | Reason |
+|---|---|---|
+| Strong IDs | `std::string` | Swapping a task and a handler does not compile |
+| `std::expected` | Exceptions | Invalid input is normal, and the return type makes that visible |
+| Limited characters | Any text | IDs will appear in URLs, logs and Redis keys |
+| Graph checks later | Check everything now | An ID is checked alone; a graph needs all the tasks |
+
+### Common mistakes
+
+- Putting `status` on a task definition. Two runs would overwrite each other.
+- Calling `.value()` on user input without checking for an error.
+- Using an object after moving from it.
+- Assuming a `WorkflowDefinition` is runnable. It may still contain a cycle.
+
+### Interview questions
+
+1. How do strong types prevent bugs, and what do they cost at run time?
+2. When would you choose `std::expected` over an exception?
+3. Why should a workflow definition not store the status of its tasks?
+
+### Exercise
+
+Add a test proving that `TaskId::create` reports `too_long`, not
+`invalid_character`, for 129 spaces. Predict the result first. Which line of
+`validate_identifier` decides it?

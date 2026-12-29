@@ -6,21 +6,21 @@ Last updated: 2026-12-28
 
 | | |
 |---|---|
-| Current phase | Phase 0, Foundations: all blocks complete |
-| Last completed block | 0.3 Learning documentation |
+| Current phase | Phase 1, Core workflow engine |
+| Last completed block | 1.1 Domain models |
 | Block in progress | None |
-| Next proposed block | 1.1 Domain models |
+| Next proposed block | 1.2 Graph representation and validation |
 | Approval for next block | **Not given** |
 
-What works today: the project builds and runs one test. There is no workflow
-functionality yet.
+What works today: a workflow can be described in C++ with validated identifiers.
+It cannot yet be checked as a graph or executed.
 
 ## Test status
 
 | Configuration | Result | Last run |
 |---|---|---|
-| Windows, MSVC 19.44, Debug | 1 of 1 passed | 2026-12-28 |
-| Windows, MSVC 19.44, Release | 1 of 1 passed | 2026-12-28 |
+| Windows, MSVC 19.44, Debug | 8 of 8 passed | 2026-12-28 |
+| Windows, MSVC 19.44, Release | 8 of 8 passed | 2026-12-28 |
 | Linux, GCC or Clang | Never run | |
 
 Benchmarks: none yet.
@@ -35,7 +35,7 @@ Benchmarks: none yet.
 
 **Phase 1: Core workflow engine**
 
-- [ ] 1.1 Domain models
+- [x] 1.1 Domain models
 - [ ] 1.2 Graph representation and validation
 - [ ] 1.3 Cycle detection and topological sorting
 - [ ] 1.4 Handler registration
@@ -103,6 +103,8 @@ provider.
 | C++23 instead of the C# in the original plan | Owner's choice; exposes concurrency and resource management directly |
 | CMake with Ninja | Works on Windows and Linux |
 | GoogleTest through FetchContent, pinned by checksum | Reproducible, with no system-wide installation |
+| Separate types for workflow, task and handler IDs | Mixing them up becomes a compile error |
+| `std::expected` for invalid input | Bad input is an ordinary outcome, not an exception |
 | `daee` as the namespace | The full project name is too long to repeat in code |
 
 Proposed libraries, each to be confirmed in the block that first needs it:
@@ -115,7 +117,7 @@ Google Benchmark.
 |---|---|
 | Choose a Linux environment (WSL2 or GitHub Actions) for ThreadSanitizer, which MSVC lacks | Phase 2 |
 | Enable virtualization in the BIOS (it was reported as disabled) and install Docker | Phase 3 |
-| Attempt the Block 0.2 exercise and interview questions (optional) | Any time |
+| Attempt the exercises and interview questions in LEARNING_LOG.md (optional) | Any time |
 
 ## Known bugs
 
@@ -126,6 +128,8 @@ None known.
 - GoogleTest is rebuilt separately for Debug and Release.
 - The first configure needs internet access.
 - There is no continuous integration.
+- `WorkflowDefinition` accepts duplicate task IDs, missing dependencies and
+  cycles. Blocks 1.2 and 1.3 will reject them.
 
 ## Deferred features
 

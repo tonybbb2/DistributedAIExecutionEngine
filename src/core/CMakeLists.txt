@@ -1,4 +1,5 @@
 add_library(daee_core STATIC
+    src/identifier.cpp
     src/version.cpp)
 
 # Consumers use the namespaced alias. If it is misspelled, CMake reports an
