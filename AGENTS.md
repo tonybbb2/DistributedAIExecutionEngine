@@ -90,6 +90,17 @@ Only `NEXT` permits a new block.
 - deleting files or overwriting unrelated work
 - committing, pushing or publishing packages
 
+## Git commit and attribution conventions
+
+- Do not add Claude or other AI assistants as commit co-authors.
+- Do not add AI-generated promotional signatures to commit messages, or Claude
+  Code attribution to pull request descriptions.
+- Preserve legitimate human authors and human co-authors.
+- Write concise, descriptive and professional commit messages that follow the
+  repository's existing style.
+- Do not commit or push without the owner's permission.
+- Never rewrite published history or force-push without explicit approval.
+
 ## Build and test
 
 On Windows, use the **x64 Native Tools Command Prompt for VS 2022**. A normal
