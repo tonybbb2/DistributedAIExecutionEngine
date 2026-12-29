@@ -1,6 +1,7 @@
 add_library(daee_core STATIC
     src/identifier.cpp
-    src/version.cpp)
+    src/version.cpp
+    src/workflow_graph.cpp)
 
 # Consumers use the namespaced alias. If it is misspelled, CMake reports an
 # error at configure time rather than leaving it to the linker.

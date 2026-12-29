@@ -6,6 +6,7 @@ Interview questions are listed without answers so they can be practised.
 - [Block 0.2: Minimal build setup](#block-02-minimal-build-setup)
 - [Block 0.3: Learning documentation](#block-03-learning-documentation)
 - [Block 1.1: Domain models](#block-11-domain-models)
+- [Block 1.2: Graph representation and validation](#block-12-graph-representation-and-validation)
 
 ---
 
@@ -45,7 +46,7 @@ GoogleTest (provides main) ─────────────────�
 
 1. The version number is written once, in [CMakeLists.txt](CMakeLists.txt#L4).
 2. CMake passes it to the core library as `DAEE_VERSION`
-   ([src/core/CMakeLists.txt](src/core/CMakeLists.txt#L14)).
+   ([src/core/CMakeLists.txt](src/core/CMakeLists.txt#L15)).
 3. `version()` returns it ([version.cpp](src/core/src/version.cpp#L8)).
 4. The test checks it ([version_test.cpp](tests/unit/version_test.cpp#L8)).
 
@@ -184,7 +185,7 @@ for. Status and output belong to an execution, which arrives in Block 1.5.
 
 Creating `TaskId::create("two words")`:
 
-1. [create()](src/core/include/daee/core/identifier.hpp#L35) receives the text.
+1. [create()](src/core/include/daee/core/identifier.hpp#L36) receives the text.
 2. It calls [validate_identifier()](src/core/src/identifier.cpp#L17), which checks
    for empty text, then length, then characters.
 3. The space is not allowed, so it returns `IdentifierError::invalid_character`.
@@ -239,3 +240,101 @@ takes O(n) time for n characters, and n is at most 128.
 Add a test proving that `TaskId::create` reports `too_long`, not
 `invalid_character`, for 129 spaces. Predict the result first. Which line of
 `validate_identifier` decides it?
+
+---
+
+## Block 1.2: Graph representation and validation
+
+**Date:** 2026-12-28 · **Phase:** 1, Core workflow engine
+
+### The big idea
+
+A list of flights and a route map hold the same facts, but the map answers
+"where can I go from here?" at once. When a task finishes, the engine must know
+which tasks were waiting for it. The graph stores that answer directly.
+
+### Key terms
+
+| Term | Meaning | In the diamond workflow |
+|---|---|---|
+| Vertex (V) | A node in the graph | A task, such as `retrieval` |
+| Edge (E) | A directed connection | `retrieval` → `anomaly` |
+| Adjacency list | For each vertex, the vertices it points to | `retrieval` → `[anomaly, knowledge]` |
+| In-degree | Number of incoming edges | 2 for `investigation` |
+| Out-degree | Number of outgoing edges | 2 for `retrieval` |
+
+### How it works here
+
+[WorkflowGraph::build()](src/core/src/workflow_graph.cpp#L7)
+makes two passes:
+
+1. [Map every task ID to its index](src/core/src/workflow_graph.cpp#L15).
+   A repeated ID is an error.
+2. [Turn each dependency into an edge](src/core/src/workflow_graph.cpp#L25).
+   Missing, repeated and self-dependencies are errors.
+
+```text
+index  task            dependents   dependency count
+  0    retrieval       [1, 2]       0
+  1    anomaly         [3]          1
+  2    knowledge       [3]          1
+  3    investigation   []           2
+```
+
+There are two passes because a task may be listed before its dependency. A
+single pass would report that dependency as missing.
+
+### Complexity
+
+- **Time:** O(V + E) on average. Each task and each dependency is handled once,
+  with one hash lookup each. In the rare worst case, where many IDs collide in
+  the hash map, lookups become linear.
+- **Space:** O(V + E). An adjacency matrix would need O(V²).
+
+### The duplicate dependency trick
+
+Tasks are visited in order, so all edges added for the current task come last.
+If a dependency's list already ends with the current task, that dependency was
+listed twice. This takes O(1) time and no extra set.
+
+### C++ features used
+
+- **`std::unordered_map`** is a hash map. `try_emplace` inserts only if the key is
+  new and reports whether it did, so one lookup does both jobs.
+- **`std::hash` specialization** tells the standard library how to hash our
+  identifiers.
+- **`std::variant`** holds exactly one of several types. Each error type carries
+  only the details that apply to it.
+- **`std::span`** is a view of contiguous items. Like `std::string_view`, it owns
+  nothing, so the graph must outlive it.
+- **`.at()`** checks bounds and throws, whereas `[]` does not check.
+
+### Why we built it this way
+
+| Choice | Alternative | Reason |
+|---|---|---|
+| Adjacency list | Adjacency matrix | Workflows have few edges per task |
+| Integer indexes | IDs everywhere | Hashing happens once, during construction |
+| Separate graph type | Validate the definition in place | Holding a graph proves that the checks ran |
+| Count taken from the dependency list | Stored separately | Two copies cannot disagree |
+| Reject empty workflows | Succeed immediately | An empty workflow is almost certainly a mistake |
+
+### Common mistakes
+
+- Reversing the edges. `dependencies` points backward; `dependents` points
+  forward.
+- Counting a repeated dependency twice, so the task waits forever.
+- Keeping a `std::span` after its graph has been destroyed.
+- Thinking a built graph has no cycles. That check comes in Block 1.3.
+
+### Interview questions
+
+1. When would you prefer an adjacency matrix to an adjacency list?
+2. Why is hash map lookup O(1) on average but O(n) in the worst case?
+3. Why does `build()` return a new type instead of a `bool`?
+
+### Exercise
+
+On paper, build the table above for these tasks, listed in this order: `d`
+depends on `b` and `c`; `b` depends on `a`; `c` depends on `a`; `a` depends on
+nothing. Then write it as a test.

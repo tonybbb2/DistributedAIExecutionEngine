@@ -7,20 +7,22 @@ Last updated: 2026-12-28
 | | |
 |---|---|
 | Current phase | Phase 1, Core workflow engine |
-| Last completed block | 1.1 Domain models |
+| Last completed block | 1.2 Graph representation and validation |
 | Block in progress | None |
-| Next proposed block | 1.2 Graph representation and validation |
+| Next proposed block | 1.3 Cycle detection and topological sorting |
 | Approval for next block | **Not given** |
 
 What works today: a workflow can be described in C++ with validated identifiers.
-It cannot yet be checked as a graph or executed.
+It can be turned into a graph, which rejects empty workflows, duplicate tasks and
+missing, repeated or self-dependencies. Longer cycles are not detected yet, and
+nothing can be executed.
 
 ## Test status
 
 | Configuration | Result | Last run |
 |---|---|---|
-| Windows, MSVC 19.44, Debug | 8 of 8 passed | 2026-12-28 |
-| Windows, MSVC 19.44, Release | 8 of 8 passed | 2026-12-28 |
+| Windows, MSVC 19.44, Debug | 19 of 19 passed | 2026-12-28 |
+| Windows, MSVC 19.44, Release | 19 of 19 passed | 2026-12-28 |
 | Linux, GCC or Clang | Never run | |
 
 Benchmarks: none yet.
@@ -36,7 +38,7 @@ Benchmarks: none yet.
 **Phase 1: Core workflow engine**
 
 - [x] 1.1 Domain models
-- [ ] 1.2 Graph representation and validation
+- [x] 1.2 Graph representation and validation
 - [ ] 1.3 Cycle detection and topological sorting
 - [ ] 1.4 Handler registration
 - [ ] 1.5 Sequential executor
@@ -105,6 +107,7 @@ provider.
 | GoogleTest through FetchContent, pinned by checksum | Reproducible, with no system-wide installation |
 | Separate types for workflow, task and handler IDs | Mixing them up becomes a compile error |
 | `std::expected` for invalid input | Bad input is an ordinary outcome, not an exception |
+| Reject empty workflows and repeated dependencies | Both are almost certainly mistakes, and silence would hide them |
 | `daee` as the namespace | The full project name is too long to repeat in code |
 
 Proposed libraries, each to be confirmed in the block that first needs it:
@@ -128,8 +131,8 @@ None known.
 - GoogleTest is rebuilt separately for Debug and Release.
 - The first configure needs internet access.
 - There is no continuous integration.
-- `WorkflowDefinition` accepts duplicate task IDs, missing dependencies and
-  cycles. Blocks 1.2 and 1.3 will reject them.
+- `WorkflowGraph` accepts cycles of two or more tasks. Block 1.3 will reject them.
+- Graph validation reports only the first problem it finds.
 
 ## Deferred features
 

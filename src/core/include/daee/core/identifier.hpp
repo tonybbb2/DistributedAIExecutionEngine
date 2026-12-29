@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -54,3 +55,11 @@ using TaskId = Identifier<struct TaskIdTag>;
 using HandlerId = Identifier<struct HandlerIdTag>;
 
 }  // namespace daee
+
+// Lets identifiers be keys in std::unordered_map and std::unordered_set.
+template <typename Tag>
+struct std::hash<daee::Identifier<Tag>> {
+    [[nodiscard]] std::size_t operator()(const daee::Identifier<Tag>& id) const noexcept {
+        return std::hash<std::string>{}(id.value());
+    }
+};

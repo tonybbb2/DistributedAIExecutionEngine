@@ -15,7 +15,8 @@ FetchContent_MakeAvailable(googletest)
 add_executable(daee_unit_tests
     unit/identifier_test.cpp
     unit/version_test.cpp
-    unit/workflow_definition_test.cpp)
+    unit/workflow_definition_test.cpp
+    unit/workflow_graph_test.cpp)
 
 target_link_libraries(daee_unit_tests PRIVATE
     daee::core
