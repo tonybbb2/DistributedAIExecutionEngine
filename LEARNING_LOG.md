@@ -7,6 +7,7 @@ Interview questions are listed without answers so they can be practised.
 - [Block 0.3: Learning documentation](#block-03-learning-documentation)
 - [Block 1.1: Domain models](#block-11-domain-models)
 - [Block 1.2: Graph representation and validation](#block-12-graph-representation-and-validation)
+- [Block 1.3: Cycle detection and topological sorting](#block-13-cycle-detection-and-topological-sorting)
 
 ---
 
@@ -265,12 +266,12 @@ which tasks were waiting for it. The graph stores that answer directly.
 
 ### How it works here
 
-[WorkflowGraph::build()](src/core/src/workflow_graph.cpp#L7)
+[WorkflowGraph::build()](src/core/src/workflow_graph.cpp#L54)
 makes two passes:
 
-1. [Map every task ID to its index](src/core/src/workflow_graph.cpp#L15).
+1. [Map every task ID to its index](src/core/src/workflow_graph.cpp#L62).
    A repeated ID is an error.
-2. [Turn each dependency into an edge](src/core/src/workflow_graph.cpp#L25).
+2. [Turn each dependency into an edge](src/core/src/workflow_graph.cpp#L72).
    Missing, repeated and self-dependencies are errors.
 
 ```text
@@ -325,7 +326,6 @@ listed twice. This takes O(1) time and no extra set.
   forward.
 - Counting a repeated dependency twice, so the task waits forever.
 - Keeping a `std::span` after its graph has been destroyed.
-- Thinking a built graph has no cycles. That check comes in Block 1.3.
 
 ### Interview questions
 
@@ -338,3 +338,105 @@ listed twice. This takes O(1) time and no extra set.
 On paper, build the table above for these tasks, listed in this order: `d`
 depends on `b` and `c`; `b` depends on `a`; `c` depends on `a`; `a` depends on
 nothing. Then write it as a test.
+
+---
+
+## Block 1.3: Cycle detection and topological sorting
+
+**Date:** 2026-12-29 · **Phase:** 1, Core workflow engine
+
+### The big idea
+
+Getting dressed has rules: socks before shoes, shirt before jacket. Socks and
+shirt can go in either order. A topological sort finds one order that respects
+every rule, or shows that none exists because the rules go in a circle.
+
+### Key terms
+
+| Term | Meaning |
+|---|---|
+| DAG | Directed acyclic graph: edges have a direction and never form a loop |
+| Topological order | Every task appears after all of its dependencies |
+| Cycle | Tasks that wait for each other, directly or through others |
+| Ready task | A task with no unfinished dependencies |
+
+### Kahn's algorithm
+
+[Pass 3 of build()](src/core/src/workflow_graph.cpp#L93) works like this:
+
+1. Put every task with no dependencies in the order.
+2. Take the next task in the order and reduce the count of each dependent.
+3. When a count reaches zero, add that task to the end of the order.
+4. If some tasks were never added, there is a cycle.
+
+One vector serves as both the queue and the result. Entries before `next` have
+been processed. Entries from `next` onward are ready and waiting.
+
+**Complexity:** O(V + E) time, since each task and edge is handled once, and O(V)
+extra space.
+
+### Finding the real cycle
+
+Suppose `x` and `y` wait for each other, and `blocked` waits for `y`. All three
+are left over, but `blocked` is not the cause.
+
+[find_cycle()](src/core/src/workflow_graph.cpp#L12)
+starts at a leftover task and keeps stepping to one that blocks it:
+
+```text
+blocked → y → x → y     y was seen before, so the cycle is x and y
+```
+
+Every leftover task has a leftover blocker, so the walk never gets stuck. There
+are finitely many tasks, so some task must be seen twice.
+
+### Order is not concurrency
+
+`[retrieval, anomaly, knowledge, investigation]` lists `anomaly` first, but
+nothing requires that. The order is a list. The dependencies are the rules. A
+concurrent executor follows the rules and may run both tasks at once.
+
+### A gap found in the tests
+
+We broke the algorithm on purpose so that a task was released after its *first*
+dependency instead of its last. Every ordering test still passed, and only a
+cycle test failed. In a diamond, first-in-first-out order hides the bug.
+
+The bug appears when dependencies are at different depths:
+
+```text
+start → end
+start → middle → end      end must wait for middle too
+```
+
+[This case](tests/unit/workflow_graph_test.cpp#L148)
+is now a test. A passing suite shows only that the cases you thought of work.
+
+### Why we built it this way
+
+| Choice | Alternative | Reason |
+|---|---|---|
+| Kahn's algorithm | Depth-first search | Same cost, no recursion, and its counts are what a scheduler needs |
+| Run inside `build()` | A separate check | Nobody can forget to call it |
+| Report the cycle itself | Report all stuck tasks | Points to what must be fixed |
+| Definition order among ready tasks | Any order | The same input always gives the same result |
+
+### Common mistakes
+
+- Releasing a task when one dependency finishes instead of all of them.
+- Testing for one exact order when several are valid.
+- Blaming every leftover task for the cycle.
+- Using recursion on input that could be very deep.
+
+### Interview questions
+
+1. How does Kahn's algorithm detect a cycle?
+2. A graph has several valid topological orders. What does that tell you about
+   its tasks?
+3. How would you use the same dependency counts to run tasks concurrently?
+
+### Exercise
+
+Tasks: `a`; `b` depends on `a`; `c` depends on `a`; `d` depends on `b`. How many
+valid topological orders are there? List them, then predict which one our code
+returns.

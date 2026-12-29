@@ -35,20 +35,26 @@ struct DuplicateDependency {
     TaskId dependency;
     friend bool operator==(const DuplicateDependency&, const DuplicateDependency&) = default;
 };
+// Two or more tasks that wait for each other. Each task must finish before the
+// next one listed, and the last before the first, so none can ever start.
+struct DependencyCycle {
+    std::vector<TaskId> tasks;
+    friend bool operator==(const DependencyCycle&, const DependencyCycle&) = default;
+};
 
 using GraphError = std::variant<EmptyWorkflow, DuplicateTask, SelfDependency, MissingDependency,
-                                DuplicateDependency>;
+                                DuplicateDependency, DependencyCycle>;
 
 // A task's position in the workflow definition. Valid only for the graph it
 // came from.
 using TaskIndex = std::size_t;
 
-// A workflow whose tasks and dependencies have been resolved into a graph. An
-// edge runs from a task to each task that depends on it.
+// A workflow whose tasks and dependencies have been resolved into a directed
+// acyclic graph (DAG). An edge runs from a task to each task that depends on it.
 //
 // Invariant: there is at least one task, task IDs are unique, and every
 // dependency refers to a different task in the same graph and is listed once.
-// Cycles of two or more tasks are NOT detected yet.
+// There are no cycles, so every task can eventually run.
 //
 // The graph never changes after build(). Accessors throw std::out_of_range for
 // an invalid index, because that is a bug in the caller rather than bad input.
@@ -76,13 +82,25 @@ public:
         return task(index).dependencies.size();
     }
 
+    // Every task exactly once, each after all of its dependencies. This is one
+    // valid order, not the only one: neighbours in it may be independent and
+    // able to run at the same time. The same definition always gives the same
+    // order.
+    [[nodiscard]] std::span<const TaskIndex> topological_order() const noexcept {
+        return topological_order_;
+    }
+
 private:
     WorkflowGraph(WorkflowDefinition definition,
-                  std::vector<std::vector<TaskIndex>> dependents) noexcept
-        : definition_(std::move(definition)), dependents_(std::move(dependents)) {}
+                  std::vector<std::vector<TaskIndex>> dependents,
+                  std::vector<TaskIndex> topological_order) noexcept
+        : definition_(std::move(definition)),
+          dependents_(std::move(dependents)),
+          topological_order_(std::move(topological_order)) {}
 
     WorkflowDefinition definition_;
     std::vector<std::vector<TaskIndex>> dependents_;
+    std::vector<TaskIndex> topological_order_;
 };
 
 }  // namespace daee

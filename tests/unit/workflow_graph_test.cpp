@@ -6,6 +6,7 @@
 #include <expected>
 #include <initializer_list>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -36,7 +37,33 @@ auto build(std::vector<TaskDefinition> tasks) {
         .id = WorkflowId::create("workflow").value(), .tasks = std::move(tasks)});
 }
 
-// Checks the whole structure: one list of dependents and one count per task.
+// Checks the definition of a topological order rather than one exact answer,
+// because a graph can have several.
+void expect_valid_order(const WorkflowGraph& graph) {
+    const auto order = graph.topological_order();
+    ASSERT_EQ(order.size(), graph.size());
+
+    constexpr auto unplaced = static_cast<std::size_t>(-1);
+    std::vector<std::size_t> position(graph.size(), unplaced);
+    for (std::size_t place = 0; place < order.size(); ++place) {
+        ASSERT_LT(order[place], graph.size());
+        ASSERT_EQ(position[order[place]], unplaced) << "task appears twice";
+        position[order[place]] = place;
+    }
+    for (TaskIndex index = 0; index < graph.size(); ++index) {
+        for (const TaskIndex dependent : graph.dependents(index)) {
+            ASSERT_LT(position[index], position[dependent]);
+        }
+    }
+}
+
+std::vector<TaskIndex> order_of(const std::expected<WorkflowGraph, GraphError>& graph) {
+    const auto order = graph.value().topological_order();
+    return {order.begin(), order.end()};
+}
+
+// Checks the whole structure: one list of dependents and one count per task,
+// and that the order respects them.
 void expect_graph(const std::expected<WorkflowGraph, GraphError>& graph,
                   const std::vector<std::vector<TaskIndex>>& dependents,
                   const std::vector<std::size_t>& dependency_counts) {
@@ -48,6 +75,7 @@ void expect_graph(const std::expected<WorkflowGraph, GraphError>& graph,
         EXPECT_EQ(std::vector<TaskIndex>(actual.begin(), actual.end()), dependents[index]);
         EXPECT_EQ(graph->dependency_count(index), dependency_counts[index]);
     }
+    expect_valid_order(*graph);
 }
 
 void expect_error(const std::expected<WorkflowGraph, GraphError>& graph,
@@ -105,6 +133,58 @@ TEST(WorkflowGraphTest, RejectsDuplicateDependency) {
     // entries in the dependency list would miss this.
     expect_error(build({task("a"), task("b"), task("c", {"a", "b", "a"})}),
                  daee::DuplicateDependency{id("c"), id("a")});
+}
+
+TEST(WorkflowGraphTest, OrdersReadyTasksByDefinition) {
+    // Both orders are valid for a diamond. Ours follows the definition.
+    EXPECT_EQ(order_of(build({task("start"), task("left", {"start"}), task("right", {"start"}),
+                              task("end", {"left", "right"})})),
+              (std::vector<TaskIndex>{0, 1, 2, 3}));
+    EXPECT_EQ(order_of(build({task("end", {"left", "right"}), task("right", {"start"}),
+                              task("left", {"start"}), task("start")})),
+              (std::vector<TaskIndex>{3, 1, 2, 0}));
+}
+
+TEST(WorkflowGraphTest, WaitsForDependenciesAtDifferentDepths) {
+    // "end" needs both "start" and "middle". Releasing it after its first
+    // dependency would put it before "middle".
+    EXPECT_EQ(order_of(build({task("start"), task("end", {"start", "middle"}),
+                              task("middle", {"start"})})),
+              (std::vector<TaskIndex>{0, 2, 1}));
+}
+
+TEST(WorkflowGraphTest, OrdersVeryLongChain) {
+    // A recursive algorithm could overflow the call stack here.
+    constexpr std::size_t length = 50'000;
+    std::vector<TaskDefinition> tasks;
+    tasks.reserve(length);
+    tasks.push_back(task("t0"));
+    for (std::size_t i = 1; i < length; ++i) {
+        const auto previous = "t" + std::to_string(i - 1);
+        tasks.push_back(task(("t" + std::to_string(i)).c_str(), {previous.c_str()}));
+    }
+    const auto graph = build(std::move(tasks));
+    ASSERT_TRUE(graph.has_value());
+    expect_valid_order(*graph);
+}
+
+TEST(WorkflowGraphTest, RejectsTwoTaskCycle) {
+    expect_error(build({task("a", {"b"}), task("b", {"a"})}),
+                 daee::DependencyCycle{{id("a"), id("b")}});
+}
+
+TEST(WorkflowGraphTest, ReportsCycleInExecutionDirection) {
+    // a runs before c, c before b, and b before a.
+    expect_error(build({task("a", {"b"}), task("b", {"c"}), task("c", {"a"})}),
+                 daee::DependencyCycle{{id("a"), id("c"), id("b")}});
+}
+
+TEST(WorkflowGraphTest, ReportsOnlyTasksOnTheCycle) {
+    // "blocked" is listed first and can never run, but it is not the cause.
+    // "start" and "separate" are fine.
+    expect_error(build({task("blocked", {"y"}), task("start"), task("x", {"start", "y"}),
+                        task("y", {"x"}), task("separate")}),
+                 daee::DependencyCycle{{id("x"), id("y")}});
 }
 
 TEST(WorkflowGraphTest, ThrowsForInvalidIndex) {

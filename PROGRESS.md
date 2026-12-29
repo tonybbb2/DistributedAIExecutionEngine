@@ -1,28 +1,28 @@
 # Progress
 
-Last updated: 2026-12-28
+Last updated: 2026-12-29
 
 ## Current state
 
 | | |
 |---|---|
 | Current phase | Phase 1, Core workflow engine |
-| Last completed block | 1.2 Graph representation and validation |
+| Last completed block | 1.3 Cycle detection and topological sorting |
 | Block in progress | None |
-| Next proposed block | 1.3 Cycle detection and topological sorting |
+| Next proposed block | 1.4 Handler registration |
 | Approval for next block | **Not given** |
 
 What works today: a workflow can be described in C++ with validated identifiers.
 It can be turned into a graph, which rejects empty workflows, duplicate tasks and
-missing, repeated or self-dependencies. Longer cycles are not detected yet, and
-nothing can be executed.
+missing, repeated, self- or circular dependencies. A valid graph provides a task
+order that respects every dependency. Nothing can be executed yet.
 
 ## Test status
 
 | Configuration | Result | Last run |
 |---|---|---|
-| Windows, MSVC 19.44, Debug | 19 of 19 passed | 2026-12-28 |
-| Windows, MSVC 19.44, Release | 19 of 19 passed | 2026-12-28 |
+| Windows, MSVC 19.44, Debug | 25 of 25 passed | 2026-12-29 |
+| Windows, MSVC 19.44, Release | 25 of 25 passed | 2026-12-29 |
 | Linux, GCC or Clang | Never run | |
 
 Benchmarks: none yet.
@@ -39,7 +39,7 @@ Benchmarks: none yet.
 
 - [x] 1.1 Domain models
 - [x] 1.2 Graph representation and validation
-- [ ] 1.3 Cycle detection and topological sorting
+- [x] 1.3 Cycle detection and topological sorting
 - [ ] 1.4 Handler registration
 - [ ] 1.5 Sequential executor
 
@@ -108,6 +108,7 @@ provider.
 | Separate types for workflow, task and handler IDs | Mixing them up becomes a compile error |
 | `std::expected` for invalid input | Bad input is an ordinary outcome, not an exception |
 | Reject empty workflows and repeated dependencies | Both are almost certainly mistakes, and silence would hide them |
+| Kahn's algorithm inside graph construction | Not recursive, cannot be skipped, and its counts suit the scheduler |
 | `daee` as the namespace | The full project name is too long to repeat in code |
 
 Proposed libraries, each to be confirmed in the block that first needs it:
@@ -131,7 +132,6 @@ None known.
 - GoogleTest is rebuilt separately for Debug and Release.
 - The first configure needs internet access.
 - There is no continuous integration.
-- `WorkflowGraph` accepts cycles of two or more tasks. Block 1.3 will reject them.
 - Graph validation reports only the first problem it finds.
 
 ## Deferred features
