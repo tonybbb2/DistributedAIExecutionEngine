@@ -1,0 +1,13 @@
+add_library(daee_core STATIC
+    src/version.cpp)
+
+# Consumers use the namespaced alias. If it is misspelled, CMake reports an
+# error at configure time rather than leaving it to the linker.
+add_library(daee::core ALIAS daee_core)
+
+# PUBLIC: needed to build this library and by anything that links to it.
+target_include_directories(daee_core PUBLIC include)
+
+# PRIVATE: needed only to build this library.
+target_link_libraries(daee_core PRIVATE daee_warnings)
+target_compile_definitions(daee_core PRIVATE DAEE_VERSION="${PROJECT_VERSION}")

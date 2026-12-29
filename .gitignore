@@ -1,0 +1,13 @@
+# Build output
+/build/
+
+# Personal CMake overrides
+/CMakeUserPresets.json
+
+# Editor state
+/.vs/
+/.vscode/
+/.cache/
+
+# Secrets
+.env
