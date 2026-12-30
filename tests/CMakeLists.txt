@@ -25,6 +25,18 @@ target_link_libraries(daee_unit_tests PRIVATE
     daee_warnings
     GTest::gtest_main)
 
-# Registers each TEST() with ctest as a separate test.
+# Experiments with C++ concurrency tools, kept apart from the engine's tests.
+find_package(Threads REQUIRED)
+add_executable(daee_learning_tests
+    learning/shared_state_test.cpp)
+
+target_link_libraries(daee_learning_tests PRIVATE
+    daee_warnings
+    GTest::gtest_main
+    Threads::Threads)
+
+# Registers each TEST() with ctest as a separate test. The timeout turns a
+# deadlock into a failure instead of a build that never ends.
 include(GoogleTest)
-gtest_discover_tests(daee_unit_tests)
+gtest_discover_tests(daee_unit_tests PROPERTIES TIMEOUT 60)
+gtest_discover_tests(daee_learning_tests PROPERTIES TIMEOUT 60)

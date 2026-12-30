@@ -1,15 +1,15 @@
 # Progress
 
-Last updated: 2026-12-29
+Last updated: 2026-12-30
 
 ## Current state
 
 | | |
 |---|---|
-| Current phase | Phase 1, Core workflow engine: all blocks complete |
-| Last completed block | 1.5 Sequential executor |
+| Current phase | Phase 2, Local concurrency |
+| Last completed block | 2.1 Threads, data races and locks (Linux checks pending) |
 | Block in progress | None |
-| Next proposed block | 2.1 Threads, data races and locks |
+| Next proposed block | 2.2 Thread pool |
 | Approval for next block | **Not given** |
 
 What works today: a workflow can be described in C++ with validated identifiers.
@@ -20,13 +20,19 @@ workflow can be checked for missing ones. The engine runs a whole workflow in on
 process, one task at a time, passing outputs forward and skipping tasks behind a
 failure. State is kept in memory only.
 
+Block 2.1 added experiments with threads and locks. The engine itself is still
+single-threaded.
+
 ## Test status
 
 | Configuration | Result | Last run |
 |---|---|---|
-| Windows, MSVC 19.44, Debug | 40 of 40 passed | 2026-12-29 |
-| Windows, MSVC 19.44, Release | 40 of 40 passed | 2026-12-29 |
-| Linux, GCC or Clang | Never run | |
+| Windows, MSVC 19.44, Debug | 46 of 46 passed | 2026-12-30 |
+| Windows, MSVC 19.44, Release | 46 of 46 passed | 2026-12-30 |
+| Linux, GCC, Debug and Release | Never run; configured in GitHub Actions | |
+| Linux, GCC, ThreadSanitizer | Never run; configured in GitHub Actions | |
+
+Of the 46 tests, 40 cover the engine and 6 are concurrency experiments.
 
 Benchmarks: none yet.
 
@@ -48,7 +54,7 @@ Benchmarks: none yet.
 
 **Phase 2: Local concurrency**
 
-- [ ] 2.1 Threads, data races and locks
+- [x] 2.1 Threads, data races and locks
 - [ ] 2.2 Thread pool
 - [ ] 2.3 Concurrent workflow execution
 - [ ] 2.4 Bounded concurrency
@@ -115,6 +121,7 @@ provider.
 | Handlers are `std::function` objects found by name | Simple to write, and names can be sent to other processes |
 | Task outputs are text | They must be stored and sent between processes later |
 | After a failure, skip dependents and run the rest | Keeps useful work from unrelated branches |
+| GitHub Actions for Linux and ThreadSanitizer | MSVC lacks ThreadSanitizer, and nothing needs installing locally |
 | `daee` as the namespace | The full project name is too long to repeat in code |
 
 Proposed libraries, each to be confirmed in the block that first needs it:
@@ -125,7 +132,7 @@ Google Benchmark.
 
 | Item | Needed by |
 |---|---|
-| Choose a Linux environment (WSL2 or GitHub Actions) for ThreadSanitizer, which MSVC lacks | Phase 2 |
+| Push, then confirm that the Linux and ThreadSanitizer jobs pass | Block 2.2 |
 | Enable virtualization in the BIOS (it was reported as disabled) and install Docker | Phase 3 |
 | Attempt the exercises and interview questions in LEARNING_LOG.md (optional) | Any time |
 
@@ -137,7 +144,8 @@ None known.
 
 - GoogleTest is rebuilt separately for Debug and Release.
 - The first configure needs internet access.
-- There is no continuous integration.
+- Continuous integration is configured but has never run. It covers Linux only.
+- ThreadSanitizer cannot run on the Windows development machine.
 - Graph and handler checks report only the first problem they find.
 - A handler that never returns blocks the whole workflow. Timeouts and
   cancellation come in Block 4.4.

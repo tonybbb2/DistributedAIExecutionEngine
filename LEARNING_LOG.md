@@ -10,6 +10,7 @@ Interview questions are listed without answers so they can be practised.
 - [Block 1.3: Cycle detection and topological sorting](#block-13-cycle-detection-and-topological-sorting)
 - [Block 1.4: Handler registration](#block-14-handler-registration)
 - [Block 1.5: Sequential executor](#block-15-sequential-executor)
+- [Block 2.1: Threads, data races and locks](#block-21-threads-data-races-and-locks)
 
 ---
 
@@ -626,3 +627,98 @@ execution, introduced in Block 1.1.
 
 `a` fails. `b` depends on `a`. `c` depends on nothing. `d` depends on `b` and
 `c`. Predict the outcome of each task, then write it as a test.
+
+---
+
+## Block 2.1: Threads, data races and locks
+
+**Date:** 2026-12-30 · **Phase:** 2, Local concurrency
+
+### The big idea
+
+Two people read a shared balance of $100. Each adds $10 and writes $110. One
+deposit is lost. Threads that share memory can do the same, because `counter++`
+is really three steps: read, add, write.
+
+### Key terms
+
+| Term | Meaning | In this project |
+|---|---|---|
+| Thread | An independent line of execution that shares the program's memory | [run_on_two_threads()](tests/learning/shared_state_test.cpp#L19) |
+| Data race | Unsynchronized access to the same memory, where at least one is a write | [The demo](examples/data_race/main.cpp#L29) |
+| Race condition | A result that depends on timing | [Overspending](tests/learning/shared_state_test.cpp#L72) |
+| Atomic operation | A step that no other thread can see half done | [fetch_add](tests/learning/shared_state_test.cpp#L44) |
+| Mutex | A lock that one thread can hold at a time | [Guarded fields](tests/learning/shared_state_test.cpp#L51) |
+| Deadlock | Threads waiting for each other forever | [Two mutexes](tests/learning/shared_state_test.cpp#L107) |
+
+### Data race or race condition?
+
+- A **data race** is undefined behavior in C++. The program has no guaranteed
+  result at all, not just a wrong number.
+- A **race condition** can happen in valid code. Two threads check a budget of
+  100, both see that 60 is affordable, and both spend. The balance is -20, even
+  though every step was atomic.
+
+Removing data races is necessary, but not enough. The check and the action must
+happen as one step.
+
+### What we observed
+
+Two threads each added 1 a million times. Expected total: 2,000,000. Windows,
+MSVC, five runs per build:
+
+| Version | Debug | Release |
+|---|---|---|
+| Unprotected | 1,007,463 to 1,380,286 | 1,018,991 to 1,263,208 |
+| Atomic | 2,000,000 every time | 2,000,000 every time |
+| Mutex | 2,000,000 every time | 2,000,000 every time |
+
+These numbers illustrate the bug. They are not a benchmark, and another compiler
+could even print the right total. A correct result does not prove that a race is
+absent.
+
+### Atomic or mutex?
+
+| Use | When |
+|---|---|
+| `std::atomic` | One independent value, such as a counter |
+| `std::mutex` | Several values, or several steps, that must stay consistent |
+
+### C++ features used
+
+- **`std::jthread`** starts a thread and joins it when destroyed. A plain
+  `std::thread` that is still joinable when destroyed ends the program.
+- **`std::scoped_lock`** locks when created and unlocks when destroyed, even if
+  an exception is thrown. Given several mutexes, it locks them without deadlock.
+- **`std::barrier`** holds threads until all of them arrive. The tests use it to
+  force a bad order every time instead of hoping for it.
+
+### ThreadSanitizer
+
+ThreadSanitizer is a compiler feature that watches memory accesses while a
+program runs and reports data races. It finds only races in code that actually
+ran, and it does not find budget-style race conditions. MSVC does not have it,
+so [GitHub Actions](.github/workflows/ci.yml#L19) runs it on Linux. One
+[test](examples/CMakeLists.txt#L9) passes only if the
+demo's race is reported. Without it, a broken setup would look like clean code.
+
+### Common mistakes
+
+- Using `volatile` for thread safety. In C++ it does not provide any.
+- Protecting writes but not reads.
+- Making every field atomic and expecting them to stay consistent together.
+- Taking two locks in different orders in different places.
+- Testing concurrency with sleeps.
+
+### Interview questions
+
+1. What is the difference between a data race and a race condition? Give an
+   example of one without the other.
+2. When is an atomic not enough?
+3. How can two mutexes cause a deadlock, and what are two ways to prevent it?
+
+### Exercise
+
+Add a test where two threads record the highest value they have seen in a
+`std::atomic<int>`. Why is "load, compare, store" wrong? Fix it with
+`compare_exchange_weak`.

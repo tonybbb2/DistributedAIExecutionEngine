@@ -21,6 +21,17 @@ else()
     target_compile_options(daee_warnings INTERFACE -Wall -Wextra -Wpedantic -Werror)
 endif()
 
+# ThreadSanitizer finds data races while the tests run. Every file must be
+# compiled with it, including GoogleTest, so it is enabled globally.
+option(DAEE_ENABLE_TSAN "Build with ThreadSanitizer (GCC or Clang only)" OFF)
+if(DAEE_ENABLE_TSAN)
+    if(MSVC)
+        message(FATAL_ERROR "MSVC does not support ThreadSanitizer. Use GCC or Clang.")
+    endif()
+    add_compile_options(-fsanitize=thread)
+    add_link_options(-fsanitize=thread)
+endif()
+
 add_subdirectory(src/core)
 
 # include(CTest) defines the BUILD_TESTING option and enables ctest.
@@ -28,3 +39,5 @@ include(CTest)
 if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()
+
+add_subdirectory(examples)
