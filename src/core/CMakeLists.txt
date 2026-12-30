@@ -1,4 +1,5 @@
 add_library(daee_core STATIC
+    src/handler_registry.cpp
     src/identifier.cpp
     src/version.cpp
     src/workflow_graph.cpp)

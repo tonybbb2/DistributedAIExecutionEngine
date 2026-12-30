@@ -8,6 +8,7 @@ Interview questions are listed without answers so they can be practised.
 - [Block 1.1: Domain models](#block-11-domain-models)
 - [Block 1.2: Graph representation and validation](#block-12-graph-representation-and-validation)
 - [Block 1.3: Cycle detection and topological sorting](#block-13-cycle-detection-and-topological-sorting)
+- [Block 1.4: Handler registration](#block-14-handler-registration)
 
 ---
 
@@ -47,7 +48,7 @@ GoogleTest (provides main) ─────────────────�
 
 1. The version number is written once, in [CMakeLists.txt](CMakeLists.txt#L4).
 2. CMake passes it to the core library as `DAEE_VERSION`
-   ([src/core/CMakeLists.txt](src/core/CMakeLists.txt#L15)).
+   ([src/core/CMakeLists.txt](src/core/CMakeLists.txt#L16)).
 3. `version()` returns it ([version.cpp](src/core/src/version.cpp#L8)).
 4. The test checks it ([version_test.cpp](tests/unit/version_test.cpp#L8)).
 
@@ -440,3 +441,86 @@ is now a test. A passing suite shows only that the cases you thought of work.
 Tasks: `a`; `b` depends on `a`; `c` depends on `a`; `d` depends on `b`. How many
 valid topological orders are there? List them, then predict which one our code
 returns.
+
+---
+
+## Block 1.4: Handler registration
+
+**Date:** 2026-12-29 · **Phase:** 1, Core workflow engine
+
+### The big idea
+
+A task names the code it needs, such as `detect_anomaly`. The registry is a phone
+book: look up the name and get something you can call. The engine never needs to
+know which agents exist.
+
+### Key terms
+
+| Term | Meaning | In this project |
+|---|---|---|
+| Handler | The code that performs a task | [TaskHandler](src/core/include/daee/core/task_handler.hpp#L33) |
+| Registry | A lookup table from names to handlers | [HandlerRegistry](src/core/include/daee/core/handler_registry.hpp#L32) |
+| Execution context | What a handler receives for one run | [TaskContext](src/core/include/daee/core/task_handler.hpp#L14) |
+| Callable | Anything that can be called like a function | A lambda, function or function object |
+| Fake | A simple working stand-in used in tests | `returns("1")` in the tests |
+
+### How it works here
+
+1. At startup, the application calls
+   [add()](src/core/src/handler_registry.cpp#L7) for each
+   handler. Empty handlers and repeated names are errors.
+2. Before a run, [check()](src/core/src/handler_registry.cpp#L24)
+   confirms that every task's handler exists.
+3. To run a task, [find()](src/core/src/handler_registry.cpp#L19)
+   returns the handler, which is called with a `TaskContext`.
+4. The handler returns output text or a `TaskFailure`.
+
+Adding and finding take O(1) time on average. Checking a workflow takes O(V).
+
+### Names, not code
+
+Workers will be separate processes. A name can be sent between them safely, but a
+C++ function cannot: it is an address inside one program. Looking names up in a
+local registry also means a workflow can only run code that was deployed with
+the worker.
+
+### C++ features used
+
+- **Lambda:** `[output](const TaskContext&) { ... }`. The brackets list what it
+  captures, here a copy of `output`.
+- **`std::function`** stores any callable with a matching signature. This is
+  called type erasure. It costs an indirect call and sometimes a memory
+  allocation, which is tiny next to an AI request.
+- **Pointer as an optional reference:** `find()` returns `nullptr` when there is
+  no match and does not transfer ownership.
+- **Pointer stability:** `std::unordered_map` never moves its elements when it
+  grows, so pointers to them stay valid. `std::vector` does not promise this.
+
+### Why we built it this way
+
+| Choice | Alternative | Reason |
+|---|---|---|
+| `std::function` | Interface with a virtual method | A short handler does not need its own class |
+| Text outputs | Any C++ type | Must be stored and sent between processes later |
+| Context owns its data | References to shared data | No lifetime or sharing bugs; costs some copying |
+| Duplicate names are errors | Last one wins | Silent replacement would run the wrong code |
+| Check before running | Fail when the task is reached | Finds a typo before any work is done |
+
+### Common mistakes
+
+- Capturing a local variable by reference (`[&]`) in a handler that outlives it.
+- Keeping a pointer from `find()` after the registry is gone.
+- Adding handlers while other threads are reading the registry.
+- Reporting a normal failure with an exception instead of `TaskFailure`.
+
+### Interview questions
+
+1. Why should a distributed worker receive a handler's name instead of its code?
+2. When would you choose an interface over `std::function`?
+3. What must be true of a handler that several threads call at once?
+
+### Exercise
+
+Write a handler that captures a `std::string prefix` and returns the prefix
+followed by the workflow input. Register it and test it. Should it capture by
+value or by reference, and why?
