@@ -9,6 +9,7 @@ Interview questions are listed without answers so they can be practised.
 - [Block 1.2: Graph representation and validation](#block-12-graph-representation-and-validation)
 - [Block 1.3: Cycle detection and topological sorting](#block-13-cycle-detection-and-topological-sorting)
 - [Block 1.4: Handler registration](#block-14-handler-registration)
+- [Block 1.5: Sequential executor](#block-15-sequential-executor)
 
 ---
 
@@ -48,7 +49,7 @@ GoogleTest (provides main) ─────────────────�
 
 1. The version number is written once, in [CMakeLists.txt](CMakeLists.txt#L4).
 2. CMake passes it to the core library as `DAEE_VERSION`
-   ([src/core/CMakeLists.txt](src/core/CMakeLists.txt#L16)).
+   ([src/core/CMakeLists.txt](src/core/CMakeLists.txt#L17)).
 3. `version()` returns it ([version.cpp](src/core/src/version.cpp#L8)).
 4. The test checks it ([version_test.cpp](tests/unit/version_test.cpp#L8)).
 
@@ -524,3 +525,104 @@ the worker.
 Write a handler that captures a `std::string prefix` and returns the prefix
 followed by the workflow input. Register it and test it. Should it capture by
 value or by reference, and why?
+
+---
+
+## Block 1.5: Sequential executor
+
+**Date:** 2026-12-29 · **Phase:** 1, Core workflow engine
+
+### The big idea
+
+The graph is a recipe and the handlers are cooks' skills. The executor is one
+cook who follows the recipe step by step and carries each finished item to the
+steps that need it.
+
+### Key terms
+
+| Term | Meaning | In this project |
+|---|---|---|
+| Executor | The part that runs tasks | [execute_sequentially()](src/core/src/sequential_executor.cpp#L31) |
+| Outcome | How one task ended | Succeeded, failed or skipped |
+| Failure policy | What happens to other tasks after a failure | Dependents are skipped, the rest run |
+| Failure isolation | Keeping one failure from spreading | [call_handler()](src/core/src/sequential_executor.cpp#L13) |
+| Fail fast | Report a problem before doing any work | Missing handlers stop the run at the start |
+
+### How it works here
+
+1. If a handler is missing, return an error. Nothing has run.
+2. Visit the tasks in topological order.
+3. If a task has fewer inputs than dependencies, leave it as skipped.
+4. Otherwise call its handler.
+5. On success, copy the output to each dependent. On failure, deliver nothing.
+
+Example: `anomaly` fails in the investigation workflow.
+
+| Task | Inputs received | Outcome |
+|---|---|---|
+| `retrieval` | 0 of 0 | Succeeded |
+| `anomaly` | 1 of 1 | Failed |
+| `knowledge` | 1 of 1 | Succeeded |
+| `investigation` | 1 of 2 | Skipped |
+| `verification` | 0 of 1 | Skipped |
+
+Skipping spreads by itself: a skipped task also delivers nothing.
+
+**Complexity:** O(V + E) steps, plus the time spent in handlers and copying each
+output once per dependent.
+
+### Two levels of failure
+
+- **The run could not start:** a handler is missing. This is the error value of
+  `std::expected`.
+- **The run finished, but some tasks failed:** this is a normal
+  `WorkflowResult`, and `succeeded()` returns false.
+
+Keeping them apart matters because the caller reacts differently: fix the setup,
+or look at the failed tasks.
+
+### Definition and execution
+
+`WorkflowGraph` never changes. Everything about a run lives in local variables
+inside the function, so the same graph can run many times without the runs
+affecting each other. This is the difference between a definition and an
+execution, introduced in Block 1.1.
+
+### C++ features used
+
+- **`std::variant` starts as its first type.** `TaskSkipped` is listed first, so
+  every task begins as skipped.
+- **`std::holds_alternative<T>`** asks which type a variant holds.
+- **`catch (...)`** catches anything, including types that are not exception
+  classes. C++ allows `throw 42`.
+- **Moving a map** hands its contents to the context without copying. The
+  original is not used again.
+
+### Why we built it this way
+
+| Choice | Alternative | Reason |
+|---|---|---|
+| A function | An `Executor` class | There is no state to keep between runs |
+| Continue unrelated branches | Stop at the first failure | Keeps useful work |
+| Deliver outputs to dependents | One shared map | A task sees only what it declared |
+| Catch exceptions at the handler | Let them escape | One bad agent must not stop the engine |
+
+### Common mistakes
+
+- Running a task when only some of its dependencies succeeded.
+- Treating "skipped" as "failed". Only one of them has something to fix.
+- Storing results in the workflow definition, so that two runs collide.
+- Catching only `std::exception`.
+
+### Interview questions
+
+1. A task fails in a workflow with several branches. What are the options for
+   the remaining tasks, and what does each one cost?
+2. Why catch exceptions around the handler and not around the whole workflow?
+3. What would have to change in this function to run independent tasks at the
+   same time?
+
+### Exercise
+
+`a` fails. `b` depends on `a`. `c` depends on nothing. `d` depends on `b` and
+`c`. Predict the outcome of each task, then write it as a test.

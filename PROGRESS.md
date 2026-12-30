@@ -6,24 +6,26 @@ Last updated: 2026-12-29
 
 | | |
 |---|---|
-| Current phase | Phase 1, Core workflow engine |
-| Last completed block | 1.4 Handler registration |
+| Current phase | Phase 1, Core workflow engine: all blocks complete |
+| Last completed block | 1.5 Sequential executor |
 | Block in progress | None |
-| Next proposed block | 1.5 Sequential executor |
+| Next proposed block | 2.1 Threads, data races and locks |
 | Approval for next block | **Not given** |
 
 What works today: a workflow can be described in C++ with validated identifiers.
 It can be turned into a graph, which rejects empty workflows, duplicate tasks and
 missing, repeated, self- or circular dependencies. A valid graph provides a task
 order that respects every dependency. Handlers can be registered by name, and a
-workflow can be checked for missing ones. No engine component runs workflows yet.
+workflow can be checked for missing ones. The engine runs a whole workflow in one
+process, one task at a time, passing outputs forward and skipping tasks behind a
+failure. State is kept in memory only.
 
 ## Test status
 
 | Configuration | Result | Last run |
 |---|---|---|
-| Windows, MSVC 19.44, Debug | 33 of 33 passed | 2026-12-29 |
-| Windows, MSVC 19.44, Release | 33 of 33 passed | 2026-12-29 |
+| Windows, MSVC 19.44, Debug | 40 of 40 passed | 2026-12-29 |
+| Windows, MSVC 19.44, Release | 40 of 40 passed | 2026-12-29 |
 | Linux, GCC or Clang | Never run | |
 
 Benchmarks: none yet.
@@ -42,7 +44,7 @@ Benchmarks: none yet.
 - [x] 1.2 Graph representation and validation
 - [x] 1.3 Cycle detection and topological sorting
 - [x] 1.4 Handler registration
-- [ ] 1.5 Sequential executor
+- [x] 1.5 Sequential executor
 
 **Phase 2: Local concurrency**
 
@@ -112,6 +114,7 @@ provider.
 | Kahn's algorithm inside graph construction | Not recursive, cannot be skipped, and its counts suit the scheduler |
 | Handlers are `std::function` objects found by name | Simple to write, and names can be sent to other processes |
 | Task outputs are text | They must be stored and sent between processes later |
+| After a failure, skip dependents and run the rest | Keeps useful work from unrelated branches |
 | `daee` as the namespace | The full project name is too long to repeat in code |
 
 Proposed libraries, each to be confirmed in the block that first needs it:
@@ -136,6 +139,8 @@ None known.
 - The first configure needs internet access.
 - There is no continuous integration.
 - Graph and handler checks report only the first problem they find.
+- A handler that never returns blocks the whole workflow. Timeouts and
+  cancellation come in Block 4.4.
 - Each task receives its own copy of its inputs, which could be costly for large
   outputs.
 

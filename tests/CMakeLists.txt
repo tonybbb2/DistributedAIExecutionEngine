@@ -15,6 +15,7 @@ FetchContent_MakeAvailable(googletest)
 add_executable(daee_unit_tests
     unit/handler_registry_test.cpp
     unit/identifier_test.cpp
+    unit/sequential_executor_test.cpp
     unit/version_test.cpp
     unit/workflow_definition_test.cpp
     unit/workflow_graph_test.cpp)
