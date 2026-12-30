@@ -11,6 +11,7 @@ Interview questions are listed without answers so they can be practised.
 - [Block 1.4: Handler registration](#block-14-handler-registration)
 - [Block 1.5: Sequential executor](#block-15-sequential-executor)
 - [Block 2.1: Threads, data races and locks](#block-21-threads-data-races-and-locks)
+- [Block 2.2: Thread pool](#block-22-thread-pool)
 
 ---
 
@@ -50,7 +51,7 @@ GoogleTest (provides main) ─────────────────�
 
 1. The version number is written once, in [CMakeLists.txt](CMakeLists.txt#L4).
 2. CMake passes it to the core library as `DAEE_VERSION`
-   ([src/core/CMakeLists.txt](src/core/CMakeLists.txt#L17)).
+   ([src/core/CMakeLists.txt](src/core/CMakeLists.txt#L20)).
 3. `version()` returns it ([version.cpp](src/core/src/version.cpp#L8)).
 4. The test checks it ([version_test.cpp](tests/unit/version_test.cpp#L8)).
 
@@ -722,3 +723,80 @@ demo's race is reported. Without it, a broken setup would look like clean code.
 Add a test where two threads record the highest value they have seen in a
 `std::atomic<int>`. Why is "load, compare, store" wrong? Fix it with
 `compare_exchange_weak`.
+
+---
+
+## Block 2.2: Thread pool
+
+**Date:** 2026-12-30 · **Phase:** 2, Local concurrency
+
+### The big idea
+
+A kitchen has a fixed number of cooks and one rail of order tickets. A free cook
+takes the next ticket. With no tickets, the cooks rest until a bell rings. At
+closing time they finish the remaining tickets, then go home.
+
+### Key terms
+
+| Term | Meaning | In this project |
+|---|---|---|
+| Thread pool | A fixed group of threads that is reused for many pieces of work | [ThreadPool](src/core/include/daee/core/thread_pool.hpp#L21) |
+| Producer and consumer | One side adds work, the other takes it | [submit()](src/core/src/thread_pool.cpp#L21) and [run_worker()](src/core/src/thread_pool.cpp#L30) |
+| Condition variable | Lets a thread sleep until it is notified | [The wait](src/core/src/thread_pool.cpp#L37) |
+| Spurious wakeup | Waking up without a notification | The wait checks the queue again |
+| Lost wakeup | A notification sent before anyone is waiting for it | Prevented by checking under the lock |
+| Stop token | A polite request to finish | Sent by the `std::jthread` destructor |
+| Graceful shutdown | Finish accepted work, then stop | The destructor's behavior |
+
+### How it works here
+
+1. The constructor starts the threads. Each one waits for work.
+2. `submit()` adds work under the lock, unlocks, then wakes one thread.
+3. The thread takes the oldest item, unlocks, then runs it.
+4. When the pool is destroyed, each thread is asked to stop. It leaves only when
+   the queue is empty.
+
+The lock protects the queue, not the work. Holding it while working would let
+only one item run at a time.
+
+### Why the wait is correct
+
+`wait(lock, stop, condition)` checks the condition while holding the lock, and
+goes to sleep and unlocks as one step. `submit()` needs the same lock to add
+work, so work cannot arrive unnoticed between the check and the sleep.
+
+### Why member order matters
+
+C++ destroys members in reverse order. `workers_` is
+[declared last](src/core/include/daee/core/thread_pool.hpp#L43), so
+the threads finish before the queue and the mutex disappear. In a copy with
+`workers_` first, the first test hung.
+
+### Why we built it this way
+
+| Choice | Alternative | Reason |
+|---|---|---|
+| Finish queued work at shutdown | Drop it | Accepted work should not vanish silently |
+| One shared queue | One queue per thread | Simpler; measure before optimizing |
+| `submit()` returns nothing | Return a `std::future` | The scheduler will not wait for single results |
+| Exceptions end the program | Catch and ignore them | Hiding them would hide bugs; handlers are already guarded |
+
+### Common mistakes
+
+- Waiting without a condition, or checking it with `if` instead of a loop.
+- Running the work while holding the lock.
+- Work that waits for other work in the same pool. If every thread is waiting,
+  nobody is left to run what they wait for.
+- Capturing a reference to something destroyed before the pool.
+
+### Interview questions
+
+1. Why does a condition variable need a mutex and a condition?
+2. How do you shut down a thread pool without losing work?
+3. How can a thread pool deadlock even though its own locking is correct?
+
+### Exercise
+
+Write a test that submits work from a pool with one thread, where the first item
+waits for the second. Predict what happens before running it. How would you
+redesign the two items so that nobody waits?
