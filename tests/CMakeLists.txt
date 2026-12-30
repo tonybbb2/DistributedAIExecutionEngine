@@ -13,6 +13,7 @@ set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
 add_executable(daee_unit_tests
+    unit/concurrent_executor_test.cpp
     unit/handler_registry_test.cpp
     unit/identifier_test.cpp
     unit/sequential_executor_test.cpp

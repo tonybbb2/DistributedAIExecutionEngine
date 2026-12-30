@@ -7,9 +7,9 @@ Last updated: 2026-12-30
 | | |
 |---|---|
 | Current phase | Phase 2, Local concurrency |
-| Last completed block | 2.2 Thread pool (Linux checks pending) |
+| Last completed block | 2.3 Concurrent workflow execution (Linux checks pending) |
 | Block in progress | None |
-| Next proposed block | 2.3 Concurrent workflow execution |
+| Next proposed block | 2.4 Bounded concurrency |
 | Approval for next block | **Not given** |
 
 What works today: a workflow can be described in C++ with validated identifiers.
@@ -17,22 +17,20 @@ It can be turned into a graph, which rejects empty workflows, duplicate tasks an
 missing, repeated, self- or circular dependencies. A valid graph provides a task
 order that respects every dependency. Handlers can be registered by name, and a
 workflow can be checked for missing ones. The engine runs a whole workflow in one
-process, one task at a time, passing outputs forward and skipping tasks behind a
-failure. State is kept in memory only.
-
-A thread pool exists and is tested, but workflows do not use it yet. They still
-run one task at a time.
+process, passing outputs forward and skipping tasks behind a failure. Tasks run
+either one at a time or concurrently on a thread pool, with the same results.
+State is kept in memory only.
 
 ## Test status
 
 | Configuration | Result | Last run |
 |---|---|---|
-| Windows, MSVC 19.44, Debug | 56 of 56 passed | 2026-12-30 |
-| Windows, MSVC 19.44, Release | 56 of 56 passed | 2026-12-30 |
-| Linux, GCC, Debug and Release | Passed for Block 2.1; not yet run for 2.2 | 2026-12-30 |
-| Linux, GCC, ThreadSanitizer | Passed for Block 2.1; not yet run for 2.2 | 2026-12-30 |
+| Windows, MSVC 19.44, Debug | 62 of 62 passed | 2026-12-30 |
+| Windows, MSVC 19.44, Release | 62 of 62 passed | 2026-12-30 |
+| Linux, GCC, Debug and Release | Passed for Block 2.2; not yet run for 2.3 | 2026-12-30 |
+| Linux, GCC, ThreadSanitizer | Passed for Block 2.2; not yet run for 2.3 | 2026-12-30 |
 
-Of the 56 tests, 50 cover the engine and 6 are concurrency experiments.
+Of the 62 tests, 56 cover the engine and 6 are concurrency experiments.
 
 Benchmarks: none yet.
 
@@ -56,7 +54,7 @@ Benchmarks: none yet.
 
 - [x] 2.1 Threads, data races and locks
 - [x] 2.2 Thread pool
-- [ ] 2.3 Concurrent workflow execution
+- [x] 2.3 Concurrent workflow execution
 - [ ] 2.4 Bounded concurrency
 - [ ] 2.5 Scheduling policies
 - [ ] 2.6 Bounded queue and backpressure
@@ -123,6 +121,7 @@ provider.
 | After a failure, skip dependents and run the rest | Keeps useful work from unrelated branches |
 | GitHub Actions for Linux and ThreadSanitizer | MSVC lacks ThreadSanitizer, and nothing needs installing locally |
 | The thread pool finishes queued work before stopping | Accepted work should not vanish silently |
+| Start each task as soon as it is ready, not level by level | A slow task does not delay unrelated ones |
 | `daee` as the namespace | The full project name is too long to repeat in code |
 
 Proposed libraries, each to be confirmed in the block that first needs it:
@@ -133,7 +132,7 @@ Google Benchmark.
 
 | Item | Needed by |
 |---|---|
-| Push, then confirm that the Linux and ThreadSanitizer jobs pass for the thread pool | Block 2.3 |
+| Push, then confirm that the Linux and ThreadSanitizer jobs pass for concurrent execution | Block 2.4 |
 | Enable virtualization in the BIOS (it was reported as disabled) and install Docker | Phase 3 |
 | Attempt the exercises and interview questions in LEARNING_LOG.md (optional) | Any time |
 
@@ -150,6 +149,9 @@ None known.
 - Graph and handler checks report only the first problem they find.
 - A handler that never returns blocks the whole workflow. Timeouts and
   cancellation come in Block 4.4.
+- Running a workflow from work on the same thread pool can deadlock.
+- Running out of memory during concurrent execution ends the program.
+- The two executor test files repeat a few helper functions.
 - The thread pool's queue has no size limit. Block 2.6 adds one.
 - Each task receives its own copy of its inputs, which could be costly for large
   outputs.

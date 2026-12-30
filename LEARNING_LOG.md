@@ -12,6 +12,7 @@ Interview questions are listed without answers so they can be practised.
 - [Block 1.5: Sequential executor](#block-15-sequential-executor)
 - [Block 2.1: Threads, data races and locks](#block-21-threads-data-races-and-locks)
 - [Block 2.2: Thread pool](#block-22-thread-pool)
+- [Block 2.3: Concurrent workflow execution](#block-23-concurrent-workflow-execution)
 
 ---
 
@@ -51,7 +52,7 @@ GoogleTest (provides main) ─────────────────�
 
 1. The version number is written once, in [CMakeLists.txt](CMakeLists.txt#L4).
 2. CMake passes it to the core library as `DAEE_VERSION`
-   ([src/core/CMakeLists.txt](src/core/CMakeLists.txt#L20)).
+   ([src/core/CMakeLists.txt](src/core/CMakeLists.txt#L23)).
 3. `version()` returns it ([version.cpp](src/core/src/version.cpp#L8)).
 4. The test checks it ([version_test.cpp](tests/unit/version_test.cpp#L8)).
 
@@ -544,10 +545,10 @@ steps that need it.
 
 | Term | Meaning | In this project |
 |---|---|---|
-| Executor | The part that runs tasks | [execute_sequentially()](src/core/src/sequential_executor.cpp#L31) |
+| Executor | The part that runs tasks | [execute_sequentially()](src/core/src/sequential_executor.cpp#L12) |
 | Outcome | How one task ended | Succeeded, failed or skipped |
 | Failure policy | What happens to other tasks after a failure | Dependents are skipped, the rest run |
-| Failure isolation | Keeping one failure from spreading | [call_handler()](src/core/src/sequential_executor.cpp#L13) |
+| Failure isolation | Keeping one failure from spreading | [call_handler()](src/core/src/call_handler.cpp#L8) |
 | Fail fast | Report a problem before doing any work | Missing handlers stop the run at the start |
 
 ### How it works here
@@ -800,3 +801,101 @@ the threads finish before the queue and the mutex disappear. In a copy with
 Write a test that submits work from a pool with one thread, where the first item
 waits for the second. Predict what happens before running it. How would you
 redesign the two items so that nobody waits?
+
+---
+
+## Block 2.3: Concurrent workflow execution
+
+**Date:** 2026-12-30 · **Phase:** 2, Local concurrency
+
+### The big idea
+
+Think of a relay. A runner starts once every baton they need has arrived. Nobody
+directs the whole race: each finishing runner hands over their batons, and the
+last baton to arrive starts the next runner.
+
+### Key terms
+
+| Term | Meaning | In this project |
+|---|---|---|
+| Ready task | A task whose dependencies have all succeeded | [The check](src/core/src/concurrent_executor.cpp#L68) |
+| Fan-out | One task makes several ready | `retrieval` starts `anomaly` and `knowledge` |
+| Fan-in | One task waits for several | `investigation` waits for both |
+| Active task | A task that is queued or running | [active_](src/core/src/concurrent_executor.cpp#L98) |
+| Critical path | The longest chain of dependent tasks | It limits how fast a workflow can finish |
+| Happens-before | A guarantee that one thread sees another's earlier writes | Created by locking and by submitting work |
+
+### How it works here
+
+1. [The caller](src/core/src/concurrent_executor.cpp#L30) submits
+   every task without dependencies, then sleeps.
+2. [run_task()](src/core/src/concurrent_executor.cpp#L49) calls the handler
+   without holding the lock.
+3. [finish()](src/core/src/concurrent_executor.cpp#L60) takes the lock,
+   delivers the output and submits any dependent that is now ready.
+4. When no task is active, nothing can become ready any more. The caller wakes up.
+
+This is Kahn's algorithm again. In Block 1.3 a loop removed tasks from the graph.
+Here, finishing tasks do it.
+
+Example with two threads:
+
+| Step | Thread 1 | Thread 2 | Active |
+|---|---|---|---|
+| 1 | `retrieval` runs | idle | 1 |
+| 2 | `anomaly` runs | `knowledge` runs | 2 |
+| 3 | delivers 1 of 2 inputs | still running | 1 |
+| 4 | idle | delivers 2 of 2, submits `investigation` | 1 |
+
+### Why skipped tasks need no code
+
+A failed task delivers nothing, so its dependents never have all their inputs and
+never start. They are never counted as active, so the run still ends.
+
+### Ending safely
+
+The shared state is a local object of the waiting caller. If the last worker
+unlocked first and notified afterwards, the caller could wake in between, return
+and destroy the condition variable that the worker is about to use. So the worker
+[notifies while holding the lock](src/core/src/concurrent_executor.cpp#L83).
+
+In the thread pool we notify after unlocking. That is safe there because the pool
+outlives its threads.
+
+### Testing against a simpler version
+
+The sequential executor is easy to trust, so it serves as the expected answer.
+[One test](tests/unit/concurrent_executor_test.cpp#L195) runs 300
+generated workflows through both and compares every outcome. This is called
+differential testing. The random seed is fixed, so a failure can be repeated.
+
+### Why we built it this way
+
+| Choice | Alternative | Reason |
+|---|---|---|
+| Start tasks as they become ready | Run level by level | A slow task would delay unrelated ones |
+| Count active tasks | Track every skipped task | Less code, and nothing can be forgotten |
+| One mutex per run | Several atomics | Inputs, results and the count change together |
+| The caller provides the pool | One pool per run | Several runs can share threads |
+
+### Common mistakes
+
+- Calling handlers while holding the lock, which makes the engine sequential
+  again.
+- Decreasing the count before submitting dependents without holding a lock, so
+  the run appears finished too early.
+- Starting a workflow from work on the same pool, then waiting for it.
+
+### Interview questions
+
+1. How do you know that a concurrent graph execution has finished, when some
+   tasks may never run?
+2. Two dependencies finish at the same moment. What stops their shared dependent
+   from starting twice, or not at all?
+3. Why can adding threads stop making a workflow faster?
+
+### Exercise
+
+Tasks take: `a` 1 s, `b` 4 s, `c` 2 s (after `a`), `d` 1 s (after `b` and `c`).
+How long does the workflow take with one, two and ten threads? Which chain is
+the critical path?

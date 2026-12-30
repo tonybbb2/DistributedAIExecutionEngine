@@ -1,32 +1,13 @@
 #include "daee/core/sequential_executor.hpp"
 
-#include <algorithm>
-#include <exception>
+#include "call_handler.hpp"
+
+#include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace daee {
-namespace {
-
-// Handlers are application code, so an exception is contained here and becomes
-// a failure of that one task.
-TaskResult call_handler(const TaskHandler& handler, const TaskContext& context) {
-    try {
-        return handler(context);
-    } catch (const std::exception& error) {
-        return std::unexpected(TaskFailure{std::string("unhandled exception: ") + error.what()});
-    } catch (...) {
-        return std::unexpected(TaskFailure{"unhandled exception of unknown type"});
-    }
-}
-
-}  // namespace
-
-bool WorkflowResult::succeeded() const noexcept {
-    return std::ranges::all_of(outcomes, [](const TaskOutcome& outcome) {
-        return std::holds_alternative<TaskSucceeded>(outcome);
-    });
-}
 
 std::expected<WorkflowResult, MissingHandler> execute_sequentially(const WorkflowGraph& workflow,
                                                                    const HandlerRegistry& handlers,
