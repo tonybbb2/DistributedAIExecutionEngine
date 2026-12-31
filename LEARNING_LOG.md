@@ -16,6 +16,7 @@ Interview questions are listed without answers so they can be practised.
 - [Block 2.4: Bounded concurrency](#block-24-bounded-concurrency)
 - [Block 2.5: Scheduling policies](#block-25-scheduling-policies)
 - [Block 2.6: Bounded queue and backpressure](#block-26-bounded-queue-and-backpressure)
+- [Block 2.7: First benchmarks](#block-27-first-benchmarks)
 
 ---
 
@@ -1163,3 +1164,81 @@ A test that cannot fail proves nothing, which is why we try broken versions.
 
 Add `try_submit()`, which returns `false` instead of waiting when the queue is
 full. Write a test for both answers. Where in this project would you use it?
+
+---
+
+## Block 2.7: First benchmarks
+
+**Date:** 2026-12-31 · **Phase:** 2, Local concurrency
+
+### The big idea
+
+Timing a runner once, on a windy day, says little. Run several times, alternate
+the runners, and report the typical time and the spread.
+
+### Key terms
+
+| Term | Meaning | In this project |
+|---|---|---|
+| Speedup | Old time divided by new time | [report()](benchmarks/main.cpp#L107) |
+| Median | The middle value, which one odd result barely affects | [measure()](benchmarks/main.cpp#L83) |
+| Warm-up | A first run that is not counted | The first round |
+| I/O-bound | Mostly waiting | AI and database calls |
+| CPU-bound | Mostly computing | Processing data |
+| Overhead | Time spent on managing work instead of doing it | About 1 to 3 µs per task |
+
+### What we learned
+
+All results are in [BENCHMARKS.md](BENCHMARKS.md).
+
+| Question | Answer |
+|---|---|
+| Does concurrency help while waiting? | Yes, 15.75x with 16 threads |
+| Does it help with computing? | Yes, until all 12 hardware threads are busy |
+| Does it help the investigation workflow? | Only 1.23x; its longest chain allows 1.25x |
+| Does the policy matter? | It can: 1.49x in an example chosen to show it |
+| Is the engine slow? | Not for AI calls; yes for tasks that do almost nothing |
+
+### Choosing the number of threads
+
+- **Computing:** about as many threads as the processor can run at once.
+- **Waiting:** more, limited by memory and by what the other service allows.
+
+### The first results were wrong
+
+The first version reported 50.89x with 48 threads and 1.43x for the
+investigation workflow. Both are impossible. Windows was rounding each sleep up
+to a tick of about 15.6 ms, so the "same" work took a different time in each
+configuration. The [fix](benchmarks/main.cpp#L35) asks Windows for ticks of
+1 ms.
+
+Knowing the theoretical limit in advance is what exposed the mistake. A result
+that looks too good is a reason to check the measurement.
+
+### C++ features used
+
+- **`std::chrono::steady_clock`** never jumps, unlike the wall clock.
+- **RAII for a system setting:** the constructor requests the precise timer and
+  the destructor gives it back, even after an exception.
+- **`std::format`** builds text from a pattern, such as `{:.2f}` for two decimals.
+
+### Common mistakes
+
+- Measuring a Debug build.
+- Reporting only the best run.
+- Letting the compiler remove work whose result is never used.
+- Running all rounds of one configuration first, so that a temporary slowdown
+  affects only that one.
+- Presenting simulated results as if they came from production.
+
+### Interview questions
+
+1. Why did 24 threads not beat 12 for computing, while 48 beat 16 for waiting?
+2. What is the most a workflow can gain from more threads, and how do you
+   calculate it?
+3. How would you find out where the overhead per task comes from?
+
+### Exercise
+
+Before running it, predict the time for 48 waiting tasks with 5 threads. Then add
+that configuration and compare. Why is the speedup not exactly 5?

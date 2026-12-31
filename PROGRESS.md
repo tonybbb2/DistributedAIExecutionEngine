@@ -6,10 +6,10 @@ Last updated: 2026-12-31
 
 | | |
 |---|---|
-| Current phase | Phase 2, Local concurrency |
-| Last completed block | 2.6 Bounded queue and backpressure (Linux checks pending) |
+| Current phase | Phase 2, Local concurrency: all blocks complete |
+| Last completed block | 2.7 First benchmarks (Linux build pending) |
 | Block in progress | None |
-| Next proposed block | 2.7 First benchmarks |
+| Next proposed block | 3.1 Docker and Redis |
 | Approval for next block | **Not given** |
 
 What works today: a workflow can be described in C++ with validated identifiers.
@@ -31,12 +31,13 @@ State is kept in memory only.
 |---|---|---|
 | Windows, MSVC 19.44, Debug | 76 of 76 passed | 2026-12-31 |
 | Windows, MSVC 19.44, Release | 76 of 76 passed | 2026-12-31 |
-| Linux, GCC, Debug and Release | Passed for Block 2.5; not yet run for 2.6 | 2026-12-30 |
-| Linux, GCC, ThreadSanitizer | Passed for Block 2.5; not yet run for 2.6 | 2026-12-30 |
+| Linux, GCC, Debug and Release | Passed for Block 2.6; not yet run for 2.7 | 2026-12-30 |
+| Linux, GCC, ThreadSanitizer | Passed for Block 2.6; not yet run for 2.7 | 2026-12-30 |
 
 Of the 76 tests, 70 cover the engine and 6 are concurrency experiments.
 
-Benchmarks: none yet.
+Benchmarks: measured on Windows with simulated work. See
+[BENCHMARKS.md](BENCHMARKS.md).
 
 ## Roadmap
 
@@ -62,7 +63,7 @@ Benchmarks: none yet.
 - [x] 2.4 Bounded concurrency
 - [x] 2.5 Scheduling policies
 - [x] 2.6 Bounded queue and backpressure
-- [ ] 2.7 First benchmarks
+- [x] 2.7 First benchmarks
 
 **Phase 3: Distributed execution**
 
@@ -130,17 +131,17 @@ provider.
 | FIFO by default, longest chain first as an option | Keeps existing behavior and lets benchmarks compare them |
 | A full queue blocks the submitter | No task may be lost, and the caller waits anyway |
 | Only the calling thread submits a run's tasks | Pool threads that wait for space in their own queue can deadlock |
+| A small benchmark program instead of Google Benchmark | We measure milliseconds, so a new dependency is not justified |
 | `daee` as the namespace | The full project name is too long to repeat in code |
 
 Proposed libraries, each to be confirmed in the block that first needs it:
-nlohmann/json, spdlog, redis-plus-plus, libpqxx, cpp-httplib, libcurl and
-Google Benchmark.
+nlohmann/json, spdlog, redis-plus-plus, libpqxx, cpp-httplib and libcurl.
 
 ## Open items
 
 | Item | Needed by |
 |---|---|
-| Push, then confirm that the Linux and ThreadSanitizer jobs pass for the bounded queue | Block 2.7 |
+| Push, then confirm that the benchmark program builds on Linux | Block 3.1 |
 | Enable virtualization in the BIOS (it was reported as disabled) and install Docker | Phase 3 |
 | Attempt the exercises and interview questions in LEARNING_LOG.md (optional) | Any time |
 
@@ -161,6 +162,7 @@ None known.
   AI provider calls will need in Phase 5.
 - Running a workflow from work on the same thread pool can deadlock.
 - Running out of memory during concurrent execution ends the program.
+- Benchmarks use simulated work and have only been run on one Windows machine.
 - Longest chain first counts tasks, not time, because durations are unknown.
 - The thread pool's queue has no size limit unless one is requested.
 - Work running on a pool with a limited queue must not submit to that pool,
