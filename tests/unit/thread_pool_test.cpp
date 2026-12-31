@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <barrier>
 #include <latch>
@@ -133,6 +134,58 @@ TEST(ThreadPoolTest, StopsWhenItNeverReceivedWork) {
 
 TEST(ThreadPoolTest, RejectsZeroThreads) {
     EXPECT_THROW(ThreadPool(0), std::invalid_argument);
+}
+
+TEST(ThreadPoolTest, RejectsAQueueWithoutRoom) {
+    EXPECT_THROW(ThreadPool(1, 0), std::invalid_argument);
+}
+
+TEST(ThreadPoolTest, QueueFillsToItsLimitButNotBeyond) {
+    constexpr int items = 2'000;
+    constexpr int max_queued = 3;
+    std::atomic<int> accepted = 0;
+    std::atomic<int> violations = 0;
+    int started = 0;    // used only by the pool's single thread
+    {
+        ThreadPool pool(1, max_queued);
+        for (int i = 0; i < items; ++i) {
+            pool.submit([&] {
+                ++started;
+                // Everything accepted has either started or is in the queue, so
+                // this is the count when the queue is full.
+                const int full = std::min(started + max_queued, items);
+                while (accepted.load() < full) {
+                    std::this_thread::yield();
+                }
+                // Give the submitter a chance to go too far.
+                for (int j = 0; j < 20; ++j) {
+                    std::this_thread::yield();
+                }
+                if (accepted.load() > full) {
+                    violations.fetch_add(1);
+                }
+            });
+            accepted.fetch_add(1);
+        }
+    }
+    EXPECT_EQ(violations.load(), 0);
+    EXPECT_EQ(started, items);
+}
+
+TEST(ThreadPoolTest, BlockedSubmittersAllContinue) {
+    std::atomic<int> finished = 0;
+    {
+        ThreadPool pool(2, 1);
+        std::vector<std::jthread> submitters;
+        for (int i = 0; i < 4; ++i) {
+            submitters.emplace_back([&] {
+                for (int j = 0; j < 1'000; ++j) {
+                    pool.submit([&finished] { finished.fetch_add(1); });
+                }
+            });
+        }
+    }
+    EXPECT_EQ(finished.load(), 4'000);
 }
 
 }  // namespace

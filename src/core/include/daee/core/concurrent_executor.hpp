@@ -21,12 +21,14 @@ struct ExecutionOptions {
     // zero, because no task could ever start.
     std::size_t max_active_tasks = no_task_limit;
 
-    // Which waiting task starts first. It has little effect without a limit,
-    // because ready tasks then go straight to the pool, which is always FIFO.
+    // Which waiting task starts first. It has little effect if neither the run
+    // nor the pool's queue has a limit, because ready tasks then go straight to
+    // the pool, which is always FIFO.
     SchedulingPolicy policy = SchedulingPolicy::fifo;
 };
 
-// Runs the workflow on the pool and blocks until it has finished. A task starts
+// Runs the workflow on the pool and blocks until it has finished. If the pool's
+// queue is full, tasks wait inside the run until there is space. A task starts
 // as soon as all of its dependencies have succeeded and a thread is free, so
 // independent tasks may run at the same time.
 //

@@ -5,9 +5,13 @@
 
 namespace daee {
 
-ThreadPool::ThreadPool(std::size_t thread_count) {
+ThreadPool::ThreadPool(std::size_t thread_count, std::size_t max_queued)
+    : max_queued_(max_queued) {
     if (thread_count == 0) {
         throw std::invalid_argument("a thread pool needs at least one thread");
+    }
+    if (max_queued == 0) {
+        throw std::invalid_argument("a thread pool needs room for at least one queued item");
     }
 
     // If starting a thread fails, the ones already started are stopped and
@@ -20,7 +24,8 @@ ThreadPool::ThreadPool(std::size_t thread_count) {
 
 void ThreadPool::submit(std::function<void()> work) {
     {
-        const std::scoped_lock lock(mutex_);
+        std::unique_lock lock(mutex_);
+        space_available_.wait(lock, [this] { return queue_.size() < max_queued_; });
         queue_.push(std::move(work));
     }
     // Notify after unlocking, so the woken thread can take the lock at once.
@@ -40,6 +45,7 @@ void ThreadPool::run_worker(const std::stop_token& stop) {
             work = std::move(queue_.front());
             queue_.pop();
         }
+        space_available_.notify_one();
         // Run without the lock. Holding it would allow only one item at a time.
         work();
     }

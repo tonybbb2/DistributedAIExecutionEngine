@@ -144,7 +144,7 @@ TEST(ConcurrentExecutorTest, RunsOnOnePoolDoNotMix) {
     });
     const auto graph =
         workflow({task("a", "input"), task("b", "input"), task("c", "join", {"a", "b"})});
-    ThreadPool pool(3);
+    ThreadPool pool(3, 2);    // small enough that the runs compete for space
 
     std::vector<std::jthread> callers;
     for (int caller = 0; caller < 4; ++caller) {
@@ -245,6 +245,29 @@ TEST(ConcurrentExecutorTest, RejectsALimitOfZero) {
                  std::invalid_argument);
 }
 
+TEST(ConcurrentExecutorTest, WideWorkflowFitsThroughATinyQueue) {
+    HandlerRegistry handlers;
+    add(handlers, "ok", [](const TaskContext&) -> TaskResult { return "x"; });
+    add(handlers, "count", [](const TaskContext& c) -> TaskResult {
+        return std::to_string(c.dependency_outputs.size());
+    });
+    // Two roots finish close together, and each makes 100 tasks ready.
+    std::vector<TaskDefinition> tasks = {task("left", "ok"), task("right", "ok")};
+    std::vector<std::string> middle;
+    for (int i = 0; i < 200; ++i) {
+        middle.push_back("t" + std::to_string(i));
+        tasks.push_back(task(middle.back(), "ok", {i % 2 == 0 ? "left" : "right"}));
+    }
+    tasks.push_back(task("end", "count", middle));
+    const auto graph = workflow(std::move(tasks));
+    ThreadPool pool(2, 1);
+
+    const auto result = execute_concurrently(graph, handlers, "", pool);
+
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->outcomes.back(), TaskOutcome(TaskSucceeded{"200"}));
+}
+
 // Three independent tasks, then a chain of three: a -> b -> c.
 WorkflowGraph singles_and_chain(const std::string& handler) {
     return workflow({task("s1", handler), task("s2", handler), task("s3", handler),
@@ -333,6 +356,7 @@ TEST(ConcurrentExecutorTest, MatchesSequentialResultsOnRandomWorkflows) {
         return std::unexpected(TaskFailure{c.task_id.value()});
     });
     ThreadPool pool(4);
+    ThreadPool tiny_queue_pool(4, 1);
     std::mt19937 random(2026);    // fixed seed, so a failure can be repeated
 
     const std::vector<std::size_t> limits = {1, 2, 3, daee::no_task_limit};
@@ -345,7 +369,8 @@ TEST(ConcurrentExecutorTest, MatchesSequentialResultsOnRandomWorkflows) {
         const auto graph = random_workflow(random);
         const auto expected = execute_sequentially(graph, handlers, "");
         const auto expected_calls = calls.exchange(0);
-        const auto actual = execute_concurrently(graph, handlers, "", pool, options);
+        const auto actual = execute_concurrently(
+            graph, handlers, "", round % 16 < 8 ? pool : tiny_queue_pool, options);
         const auto actual_calls = calls.exchange(0);
 
         ASSERT_TRUE(expected && actual);

@@ -15,6 +15,7 @@ Interview questions are listed without answers so they can be practised.
 - [Block 2.3: Concurrent workflow execution](#block-23-concurrent-workflow-execution)
 - [Block 2.4: Bounded concurrency](#block-24-bounded-concurrency)
 - [Block 2.5: Scheduling policies](#block-25-scheduling-policies)
+- [Block 2.6: Bounded queue and backpressure](#block-26-bounded-queue-and-backpressure)
 
 ---
 
@@ -743,9 +744,9 @@ closing time they finish the remaining tickets, then go home.
 
 | Term | Meaning | In this project |
 |---|---|---|
-| Thread pool | A fixed group of threads that is reused for many pieces of work | [ThreadPool](src/core/include/daee/core/thread_pool.hpp#L21) |
-| Producer and consumer | One side adds work, the other takes it | [submit()](src/core/src/thread_pool.cpp#L21) and [run_worker()](src/core/src/thread_pool.cpp#L30) |
-| Condition variable | Lets a thread sleep until it is notified | [The wait](src/core/src/thread_pool.cpp#L37) |
+| Thread pool | A fixed group of threads that is reused for many pieces of work | [ThreadPool](src/core/include/daee/core/thread_pool.hpp#L24) |
+| Producer and consumer | One side adds work, the other takes it | [submit()](src/core/src/thread_pool.cpp#L25) and [run_worker()](src/core/src/thread_pool.cpp#L35) |
+| Condition variable | Lets a thread sleep until it is notified | [The wait](src/core/src/thread_pool.cpp#L42) |
 | Spurious wakeup | Waking up without a notification | The wait checks the queue again |
 | Lost wakeup | A notification sent before anyone is waiting for it | Prevented by checking under the lock |
 | Stop token | A polite request to finish | Sent by the `std::jthread` destructor |
@@ -771,7 +772,7 @@ work, so work cannot arrive unnoticed between the check and the sleep.
 ### Why member order matters
 
 C++ destroys members in reverse order. `workers_` is
-[declared last](src/core/include/daee/core/thread_pool.hpp#L43), so
+[declared last](src/core/include/daee/core/thread_pool.hpp#L55), so
 the threads finish before the queue and the mutex disappear. In a copy with
 `workers_` first, the first test hung.
 
@@ -820,22 +821,26 @@ last baton to arrive starts the next runner.
 
 | Term | Meaning | In this project |
 |---|---|---|
-| Ready task | A task whose dependencies have all succeeded | [The check](src/core/src/concurrent_executor.cpp#L109) |
+| Ready task | A task whose dependencies have all succeeded | [The check](src/core/src/concurrent_executor.cpp#L124) |
 | Fan-out | One task makes several ready | `retrieval` starts `anomaly` and `knowledge` |
 | Fan-in | One task waits for several | `investigation` waits for both |
-| Active task | A task that is queued or running | [active_](src/core/src/concurrent_executor.cpp#L145) |
+| Active task | A task that is queued or running | [active_](src/core/src/concurrent_executor.cpp#L154) |
 | Critical path | The longest chain of dependent tasks | It limits how fast a workflow can finish |
 | Happens-before | A guarantee that one thread sees another's earlier writes | Created by locking and by submitting work |
 
 ### How it works here
 
-1. [The caller](src/core/src/concurrent_executor.cpp#L60) submits
-   every task without dependencies, then sleeps.
-2. [run_task()](src/core/src/concurrent_executor.cpp#L90) calls the handler
+1. [The caller](src/core/src/concurrent_executor.cpp#L66) submits
+   every task without dependencies, then sleeps until a task finishes.
+2. [run_task()](src/core/src/concurrent_executor.cpp#L105) calls the handler
    without holding the lock.
-3. [finish()](src/core/src/concurrent_executor.cpp#L101) takes the lock,
-   delivers the output and submits any dependent that is now ready.
-4. When no task is active, nothing can become ready any more. The caller wakes up.
+3. [finish()](src/core/src/concurrent_executor.cpp#L116) takes the lock,
+   delivers the output and marks any dependent that is now ready. The caller
+   wakes up and submits it.
+4. When no task is active, nothing can become ready any more. The caller returns.
+
+Until Block 2.6, `finish()` submitted the next tasks itself. That block explains
+why this had to change.
 
 This is Kahn's algorithm again. In Block 1.3 a loop removed tasks from the graph.
 Here, finishing tasks do it.
@@ -847,7 +852,7 @@ Example with two threads:
 | 1 | `retrieval` runs | idle | 1 |
 | 2 | `anomaly` runs | `knowledge` runs | 2 |
 | 3 | delivers 1 of 2 inputs | still running | 1 |
-| 4 | idle | delivers 2 of 2, submits `investigation` | 1 |
+| 4 | idle | delivers 2 of 2, `investigation` is ready | 1 |
 
 ### Why skipped tasks need no code
 
@@ -859,7 +864,7 @@ never start. They are never counted as active, so the run still ends.
 The shared state is a local object of the waiting caller. If the last worker
 unlocked first and notified afterwards, the caller could wake in between, return
 and destroy the condition variable that the worker is about to use. So the worker
-[notifies while holding the lock](src/core/src/concurrent_executor.cpp#L126).
+[notifies while holding the lock](src/core/src/concurrent_executor.cpp#L136).
 
 In the thread pool we notify after unlocking. That is safe there because the pool
 outlives its threads.
@@ -867,7 +872,7 @@ outlives its threads.
 ### Testing against a simpler version
 
 The sequential executor is easy to trust, so it serves as the expected answer.
-[One test](tests/unit/concurrent_executor_test.cpp#L314) runs 400
+[One test](tests/unit/concurrent_executor_test.cpp#L337) runs 400
 generated workflows through both and compares every outcome. This is called
 differential testing. The random seed is fixed, so a failure can be repeated.
 
@@ -884,7 +889,7 @@ differential testing. The random seed is fixed, so a failure can be repeated.
 
 - Calling handlers while holding the lock, which makes the engine sequential
   again.
-- Decreasing the count before submitting dependents without holding a lock, so
+- Decreasing the count before recording new ready tasks without a lock, so
   the run appears finished too early.
 - Starting a workflow from work on the same pool, then waiting for it.
 
@@ -925,10 +930,10 @@ wait in line. Each rider who leaves lets the next one board.
 
 ### How it works here
 
-1. A task whose inputs are complete joins the [ready queue](src/core/src/concurrent_executor.cpp#L143).
-2. [start_ready_tasks()](src/core/src/concurrent_executor.cpp#L81) moves
+1. A task whose inputs are complete joins the [ready queue](src/core/src/concurrent_executor.cpp#L152).
+2. [The calling thread](src/core/src/concurrent_executor.cpp#L66) moves
    tasks from there to the pool while places are free.
-3. When a task finishes, its place is freed and the function runs again.
+3. When a task finishes, its place is freed and the calling thread wakes up.
 
 Example with a limit of 2 and four independent tasks:
 
@@ -999,7 +1004,7 @@ end. If you start the stew first, the sides fit in around it.
 | Scheduling policy | The rule that picks the next task | [SchedulingPolicy](src/core/include/daee/core/scheduling.hpp#L12) |
 | FIFO | First in, first out | The default |
 | Longest chain | The most tasks in a row that start with this one | [longest_chains()](src/core/src/scheduling.cpp#L8) |
-| Priority queue | A queue where the most important element leaves first | [ready_](src/core/src/concurrent_executor.cpp#L143) |
+| Priority queue | A queue where the most important element leaves first | [ready_](src/core/src/concurrent_executor.cpp#L152) |
 | Makespan | Time from the start of the first task to the end of the last | What the policy tries to shorten |
 | Heuristic | A rule that usually helps, without a guarantee | Longest chain first |
 
@@ -1071,3 +1076,90 @@ one structure means one code path to test.
 
 Add a policy that starts the task with the most direct dependents first. Find a
 small workflow where it beats longest chain first, or explain why you could not.
+
+---
+
+## Block 2.6: Bounded queue and backpressure
+
+**Date:** 2026-12-31 · **Phase:** 2, Local concurrency
+
+### The big idea
+
+A sink with a small drain overflows if the tap stays fully open. A bigger sink
+only delays it. Backpressure turns the tap down to match the drain.
+
+### Key terms
+
+| Term | Meaning | In this project |
+|---|---|---|
+| Bounded queue | A queue with a maximum size | [max_queued](src/core/include/daee/core/thread_pool.hpp#L29) |
+| Backpressure | Slowing down whoever creates the work | [submit() waits](src/core/src/thread_pool.cpp#L28) |
+| Load shedding | Refusing work in order to stay healthy | Not used yet; fits the REST API |
+| Dispatcher | The one thread that hands out work | [run_to_completion()](src/core/src/concurrent_executor.cpp#L66) |
+| Circular wait | Threads that each wait for another one in the circle | What the old design could cause |
+
+### How it works here
+
+The pool now has two reasons to wait, each with its own condition variable:
+
+| Who waits | For what | Woken by |
+|---|---|---|
+| A worker | Work in the queue | `submit()` |
+| A submitter | Space in the queue | A worker that took an item |
+
+### The deadlock we avoided
+
+In Blocks 2.3 to 2.5, a worker that finished a task also submitted the next ones.
+With a bounded queue, every worker can end up waiting for space while no worker
+is left to make any. We ran that old version with two threads and a queue of one:
+it hung in three runs out of three.
+
+Now workers only record which tasks are ready. The thread that called
+`execute_concurrently()` submits them. If it blocks, the workers still empty the
+queue, so it always continues.
+
+It also releases the run's lock before submitting. Otherwise it could wait for
+space while a worker waits for that lock.
+
+### What to do when a queue is full
+
+| Response | Fits | Cost |
+|---|---|---|
+| Block | Callers in the same program | A thread waits; deadlock if it is the wrong one |
+| Reject | Web APIs | The caller must retry or give up |
+| Drop the oldest | Live data | Work is lost |
+
+### Why we built it this way
+
+| Choice | Alternative | Reason |
+|---|---|---|
+| Block | Reject | No task may be lost, and the caller waits anyway |
+| Only the caller submits | Workers submit | Workers never wait for space |
+| No limit unless requested | A fixed default | Existing pools behave as before |
+
+The price is one wake-up of the calling thread for each finished task.
+
+### A gap in the first test
+
+A deliberately broken queue that held one item too many passed the first version
+of the limit test. The items were so short that the queue was rarely full while
+one was running. Each item now waits until the queue is full before it checks.
+A test that cannot fail proves nothing, which is why we try broken versions.
+
+### Common mistakes
+
+- Choosing a huge limit "to be safe". It hides the problem and adds waiting time.
+- Blocking a worker on the queue it is supposed to empty.
+- Holding a lock while waiting for something that needs the same lock.
+- Bounding one queue while an unbounded one sits in front of it.
+
+### Interview questions
+
+1. Why is an unbounded queue dangerous even on a machine with a lot of memory?
+2. When would you reject work instead of blocking?
+3. How do you find and break a circular wait?
+
+### Exercise
+
+Add `try_submit()`, which returns `false` instead of waiting when the queue is
+full. Write a test for both answers. Where in this project would you use it?

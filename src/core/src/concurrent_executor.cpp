@@ -43,6 +43,10 @@ std::vector<std::size_t> priorities(const WorkflowGraph& workflow, SchedulingPol
 
 // The shared state of one workflow run. It lives on the stack of the thread
 // that called execute_concurrently(), so it must outlive every task it starts.
+//
+// Only that thread gives tasks to the pool. Pool threads just record what has
+// become ready. If they submitted tasks themselves, they could all end up
+// waiting for space in a full queue that only they can empty.
 class Run {
 public:
     // Every handler the workflow names must exist, and the limit must not be zero.
@@ -57,16 +61,33 @@ public:
           received_(workflow.size()),
           result_{.outcomes = std::vector<TaskOutcome>(workflow.size())} {}
 
-    WorkflowResult wait_for_result() {
+    // noexcept: if memory runs out here the program ends, because unwinding
+    // would destroy state that running tasks still use.
+    WorkflowResult run_to_completion() noexcept {
         std::unique_lock lock(mutex_);
         for (TaskIndex index = 0; index < workflow_.size(); ++index) {
             if (workflow_.dependency_count(index) == 0) {
                 add_ready(index);
             }
         }
-        start_ready_tasks();
-        all_done_.wait(lock, [this] { return active_ == 0; });
-        return std::move(result_);
+        while (true) {
+            task_finished_.wait(lock, [this] { return can_start_task() || active_ == 0; });
+            if (!can_start_task()) {
+                // Nothing is running and nothing is waiting, so nothing can
+                // become ready any more. Tasks that never started keep their
+                // initial outcome, skipped.
+                return std::move(result_);
+            }
+            const TaskIndex index = ready_.top().index;
+            ready_.pop();
+            ++active_;
+
+            // Not under the lock: submit() may block until a running task
+            // finishes, and finishing needs the lock.
+            lock.unlock();
+            pool_.submit([this, index] { run_task(index); });
+            lock.lock();
+        }
     }
 
 private:
@@ -75,16 +96,10 @@ private:
         ready_.push({.priority = priority_[index], .arrival = arrivals_++, .index = index});
     }
 
-    // Requires mutex_. Afterwards, either the limit is reached or no task is
-    // waiting. noexcept: if memory runs out here the program ends, because
-    // unwinding would destroy state that running tasks still use.
-    void start_ready_tasks() noexcept {
-        while (active_ < max_active_ && !ready_.empty()) {
-            const TaskIndex index = ready_.top().index;
-            ready_.pop();
-            ++active_;
-            pool_.submit([this, index] { run_task(index); });
-        }
+    // Requires mutex_. The limit is at least one, so when nothing is active this
+    // is false only if no task is waiting.
+    [[nodiscard]] bool can_start_task() const noexcept {
+        return active_ < max_active_ && !ready_.empty();
     }
 
     void run_task(TaskIndex index) {
@@ -115,16 +130,10 @@ private:
             result_.outcomes[index] = TaskFailed{std::move(outcome.error().message)};
         }
 
-        // This task's place is free again. If nothing is active even after
-        // filling it, nothing is left to run. Tasks that never started keep
-        // their initial outcome, skipped.
         --active_;
-        start_ready_tasks();
-        if (active_ == 0) {
-            // Notify while holding the lock. Otherwise the waiting thread could
-            // wake first and destroy this object while it is still in use.
-            all_done_.notify_one();
-        }
+        // Notify while holding the lock. Otherwise the waiting thread could see
+        // that the run is over and destroy this object while it is still in use.
+        task_finished_.notify_one();
     }
 
     const WorkflowGraph& workflow_;
@@ -135,14 +144,14 @@ private:
     const std::vector<std::size_t> priority_;    // indexed by TaskIndex
 
     std::mutex mutex_;
-    std::condition_variable all_done_;
+    std::condition_variable task_finished_;
     // Guarded by mutex_, except where run_task() says otherwise. received_[i]
     // holds the outputs delivered to task i so far.
     std::vector<std::unordered_map<TaskId, std::string>> received_;
     // All guarded by mutex_.
     std::priority_queue<ReadyTask, std::vector<ReadyTask>, StartsLater> ready_;
     std::size_t arrivals_ = 0;    // how many tasks have become ready so far
-    std::size_t active_ = 0;      // how many tasks the pool holds
+    std::size_t active_ = 0;      // tasks given to the pool and not finished
     WorkflowResult result_;
 };
 
@@ -159,7 +168,7 @@ std::expected<WorkflowResult, MissingHandler> execute_concurrently(const Workflo
     if (const auto checked = handlers.check(workflow); !checked) {
         return std::unexpected(checked.error());
     }
-    return Run(workflow, handlers, input, pool, options).wait_for_result();
+    return Run(workflow, handlers, input, pool, options).run_to_completion();
 }
 
 }  // namespace daee

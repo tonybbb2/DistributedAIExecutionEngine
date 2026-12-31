@@ -7,9 +7,9 @@ Last updated: 2026-12-31
 | | |
 |---|---|
 | Current phase | Phase 2, Local concurrency |
-| Last completed block | 2.5 Scheduling policies (Linux checks pending) |
+| Last completed block | 2.6 Bounded queue and backpressure (Linux checks pending) |
 | Block in progress | None |
-| Next proposed block | 2.6 Bounded queue and backpressure |
+| Next proposed block | 2.7 First benchmarks |
 | Approval for next block | **Not given** |
 
 What works today: a workflow can be described in C++ with validated identifiers.
@@ -21,19 +21,20 @@ process, passing outputs forward and skipping tasks behind a failure. Tasks run
 either one at a time or concurrently on a thread pool, with the same results.
 A run can limit how many of its tasks are active at once, and choose which
 waiting task starts first: the earliest, or the one with the longest chain of
-work behind it.
+work behind it. The pool's queue can have a maximum size, which slows down
+whoever submits work too fast.
 State is kept in memory only.
 
 ## Test status
 
 | Configuration | Result | Last run |
 |---|---|---|
-| Windows, MSVC 19.44, Debug | 72 of 72 passed | 2026-12-31 |
-| Windows, MSVC 19.44, Release | 72 of 72 passed | 2026-12-31 |
-| Linux, GCC, Debug and Release | Passed for Block 2.4; not yet run for 2.5 | 2026-12-30 |
-| Linux, GCC, ThreadSanitizer | Passed for Block 2.4; not yet run for 2.5 | 2026-12-30 |
+| Windows, MSVC 19.44, Debug | 76 of 76 passed | 2026-12-31 |
+| Windows, MSVC 19.44, Release | 76 of 76 passed | 2026-12-31 |
+| Linux, GCC, Debug and Release | Passed for Block 2.5; not yet run for 2.6 | 2026-12-30 |
+| Linux, GCC, ThreadSanitizer | Passed for Block 2.5; not yet run for 2.6 | 2026-12-30 |
 
-Of the 72 tests, 66 cover the engine and 6 are concurrency experiments.
+Of the 76 tests, 70 cover the engine and 6 are concurrency experiments.
 
 Benchmarks: none yet.
 
@@ -60,7 +61,7 @@ Benchmarks: none yet.
 - [x] 2.3 Concurrent workflow execution
 - [x] 2.4 Bounded concurrency
 - [x] 2.5 Scheduling policies
-- [ ] 2.6 Bounded queue and backpressure
+- [x] 2.6 Bounded queue and backpressure
 - [ ] 2.7 First benchmarks
 
 **Phase 3: Distributed execution**
@@ -127,6 +128,8 @@ provider.
 | Start each task as soon as it is ready, not level by level | A slow task does not delay unrelated ones |
 | Limit active tasks per run, before they reach the pool | No thread is blocked while a task waits |
 | FIFO by default, longest chain first as an option | Keeps existing behavior and lets benchmarks compare them |
+| A full queue blocks the submitter | No task may be lost, and the caller waits anyway |
+| Only the calling thread submits a run's tasks | Pool threads that wait for space in their own queue can deadlock |
 | `daee` as the namespace | The full project name is too long to repeat in code |
 
 Proposed libraries, each to be confirmed in the block that first needs it:
@@ -137,7 +140,7 @@ Google Benchmark.
 
 | Item | Needed by |
 |---|---|
-| Push, then confirm that the Linux and ThreadSanitizer jobs pass for scheduling policies | Block 2.6 |
+| Push, then confirm that the Linux and ThreadSanitizer jobs pass for the bounded queue | Block 2.7 |
 | Enable virtualization in the BIOS (it was reported as disabled) and install Docker | Phase 3 |
 | Attempt the exercises and interview questions in LEARNING_LOG.md (optional) | Any time |
 
@@ -159,7 +162,9 @@ None known.
 - Running a workflow from work on the same thread pool can deadlock.
 - Running out of memory during concurrent execution ends the program.
 - Longest chain first counts tasks, not time, because durations are unknown.
-- The thread pool's queue has no size limit. Block 2.6 adds one.
+- The thread pool's queue has no size limit unless one is requested.
+- Work running on a pool with a limited queue must not submit to that pool,
+  because it could deadlock.
 - Each task receives its own copy of its inputs, which could be costly for large
   outputs.
 
