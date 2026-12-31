@@ -13,6 +13,7 @@ Interview questions are listed without answers so they can be practised.
 - [Block 2.1: Threads, data races and locks](#block-21-threads-data-races-and-locks)
 - [Block 2.2: Thread pool](#block-22-thread-pool)
 - [Block 2.3: Concurrent workflow execution](#block-23-concurrent-workflow-execution)
+- [Block 2.4: Bounded concurrency](#block-24-bounded-concurrency)
 
 ---
 
@@ -818,20 +819,20 @@ last baton to arrive starts the next runner.
 
 | Term | Meaning | In this project |
 |---|---|---|
-| Ready task | A task whose dependencies have all succeeded | [The check](src/core/src/concurrent_executor.cpp#L68) |
+| Ready task | A task whose dependencies have all succeeded | [The check](src/core/src/concurrent_executor.cpp#L77) |
 | Fan-out | One task makes several ready | `retrieval` starts `anomaly` and `knowledge` |
 | Fan-in | One task waits for several | `investigation` waits for both |
-| Active task | A task that is queued or running | [active_](src/core/src/concurrent_executor.cpp#L98) |
+| Active task | A task that is queued or running | [active_](src/core/src/concurrent_executor.cpp#L111) |
 | Critical path | The longest chain of dependent tasks | It limits how fast a workflow can finish |
 | Happens-before | A guarantee that one thread sees another's earlier writes | Created by locking and by submitting work |
 
 ### How it works here
 
-1. [The caller](src/core/src/concurrent_executor.cpp#L30) submits
+1. [The caller](src/core/src/concurrent_executor.cpp#L33) submits
    every task without dependencies, then sleeps.
-2. [run_task()](src/core/src/concurrent_executor.cpp#L49) calls the handler
+2. [run_task()](src/core/src/concurrent_executor.cpp#L58) calls the handler
    without holding the lock.
-3. [finish()](src/core/src/concurrent_executor.cpp#L60) takes the lock,
+3. [finish()](src/core/src/concurrent_executor.cpp#L69) takes the lock,
    delivers the output and submits any dependent that is now ready.
 4. When no task is active, nothing can become ready any more. The caller wakes up.
 
@@ -857,7 +858,7 @@ never start. They are never counted as active, so the run still ends.
 The shared state is a local object of the waiting caller. If the last worker
 unlocked first and notified afterwards, the caller could wake in between, return
 and destroy the condition variable that the worker is about to use. So the worker
-[notifies while holding the lock](src/core/src/concurrent_executor.cpp#L83).
+[notifies while holding the lock](src/core/src/concurrent_executor.cpp#L94).
 
 In the thread pool we notify after unlocking. That is safe there because the pool
 outlives its threads.
@@ -865,7 +866,7 @@ outlives its threads.
 ### Testing against a simpler version
 
 The sequential executor is easy to trust, so it serves as the expected answer.
-[One test](tests/unit/concurrent_executor_test.cpp#L195) runs 300
+[One test](tests/unit/concurrent_executor_test.cpp#L281) runs 400
 generated workflows through both and compares every outcome. This is called
 differential testing. The random seed is fixed, so a failure can be repeated.
 
@@ -899,3 +900,81 @@ differential testing. The random seed is fixed, so a failure can be repeated.
 Tasks take: `a` 1 s, `b` 4 s, `c` 2 s (after `a`), `d` 1 s (after `b` and `c`).
 How long does the workflow take with one, two and ten threads? Which chain is
 the critical path?
+
+---
+
+## Block 2.4: Bounded concurrency
+
+**Date:** 2026-12-30 · **Phase:** 2, Local concurrency
+
+### The big idea
+
+A ride has three seats. A rider boards only when a seat is free, and the others
+wait in line. Each rider who leaves lets the next one board.
+
+### Key terms
+
+| Term | Meaning | In this project |
+|---|---|---|
+| Bounded concurrency | A maximum number of things in progress at once | [max_active_tasks](src/core/include/daee/core/concurrent_executor.hpp#L34) |
+| Permit | The right to start one task | `max_active_` minus `active_` are free |
+| Counting semaphore | A counter of permits that makes threads wait | `std::counting_semaphore`, not used in the engine |
+| Starvation | Work that never gets its turn because others take everything | What a greedy workflow could cause |
+| Compare and swap | Change an atomic only if it still has the expected value | [Used in a test](tests/unit/concurrent_executor_test.cpp#L189) |
+
+### How it works here
+
+1. A task whose inputs are complete joins the [ready queue](src/core/src/concurrent_executor.cpp#L109).
+2. [start_ready_tasks()](src/core/src/concurrent_executor.cpp#L49) moves
+   tasks from there to the pool while places are free.
+3. When a task finishes, its place is freed and the function runs again.
+
+Example with a limit of 2 and four independent tasks:
+
+| Event | Active | Ready |
+|---|---|---|
+| Start | `a`, `b` | `c`, `d` |
+| `b` finishes | `a`, `c` | `d` |
+| `a` finishes | `c`, `d` | |
+
+### Waiting tasks, not waiting threads
+
+A semaphore inside each task would also work, but every waiting task would hold a
+pool thread that does nothing. With two threads and a limit of one, the second
+thread would sleep instead of serving another workflow. Here, a waiting task is
+only a number in a queue.
+
+### Why we built it this way
+
+| Choice | Alternative | Reason |
+|---|---|---|
+| Hold tasks back before the pool | Semaphore in each task | No pool thread is blocked |
+| A limit for each run | One for the whole engine | The number of threads already limits the total |
+| No limit unless requested | A fixed default | Existing calls behave as before |
+| Zero throws an exception | Zero means unlimited | A silent special meaning hides mistakes |
+
+### Limits of this approach
+
+The limit counts tasks, not cost or memory. It also applies to one run. Ten runs
+with a limit of 5 can still make 50 calls to an AI provider, if there are enough
+threads. A shared provider limit is needed in Phase 5.
+
+### Common mistakes
+
+- Blocking pool threads while waiting for a permit.
+- Forgetting to return a permit when a task fails.
+- Allowing one too many, by using `<=` instead of `<`.
+- Believing that a limit gives fairness. It only leaves room for others.
+
+### Interview questions
+
+1. How does a semaphore differ from a mutex?
+2. Why can blocking on a semaphore inside a thread pool be harmful?
+3. How would you choose the limit for tasks that mostly wait for a network, and
+   for tasks that mostly compute?
+
+### Exercise
+
+Ten independent tasks take 1 second each. The pool has 8 threads. How long does
+the workflow take with limits of 1, 3, 5 and 20? Which setting is the bottleneck
+in each case?

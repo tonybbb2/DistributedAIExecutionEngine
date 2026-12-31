@@ -5,6 +5,8 @@
 #include <condition_variable>
 #include <cstddef>
 #include <mutex>
+#include <queue>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -17,13 +19,14 @@ namespace {
 // that called execute_concurrently(), so it must outlive every task it starts.
 class Run {
 public:
-    // Every handler the workflow names must exist.
+    // Every handler the workflow names must exist, and the limit must not be zero.
     Run(const WorkflowGraph& workflow, const HandlerRegistry& handlers, std::string_view input,
-        ThreadPool& pool)
+        ThreadPool& pool, std::size_t max_active)
         : workflow_(workflow),
           handlers_(handlers),
           input_(input),
           pool_(pool),
+          max_active_(max_active),
           received_(workflow.size()),
           result_{.outcomes = std::vector<TaskOutcome>(workflow.size())} {}
 
@@ -31,19 +34,25 @@ public:
         std::unique_lock lock(mutex_);
         for (TaskIndex index = 0; index < workflow_.size(); ++index) {
             if (workflow_.dependency_count(index) == 0) {
-                start(index);
+                ready_.push(index);
             }
         }
+        start_ready_tasks();
         all_done_.wait(lock, [this] { return active_ == 0; });
         return std::move(result_);
     }
 
 private:
-    // Requires mutex_. noexcept: if memory runs out here the program ends,
-    // because unwinding would destroy state that running tasks still use.
-    void start(TaskIndex index) noexcept {
-        ++active_;
-        pool_.submit([this, index] { run_task(index); });
+    // Requires mutex_. Afterwards, either the limit is reached or no task is
+    // waiting. noexcept: if memory runs out here the program ends, because
+    // unwinding would destroy state that running tasks still use.
+    void start_ready_tasks() noexcept {
+        while (active_ < max_active_ && !ready_.empty()) {
+            const TaskIndex index = ready_.front();
+            ready_.pop();
+            ++active_;
+            pool_.submit([this, index] { run_task(index); });
+        }
     }
 
     void run_task(TaskIndex index) {
@@ -64,9 +73,9 @@ private:
                 auto& inputs = received_[dependent];
                 inputs.emplace(workflow_.task(index).id, *outcome);
                 // Only the last dependency to finish sees a full set, so each
-                // task starts at most once.
+                // task becomes ready at most once.
                 if (inputs.size() == workflow_.dependency_count(dependent)) {
-                    start(dependent);
+                    ready_.push(dependent);
                 }
             }
             result_.outcomes[index] = TaskSucceeded{std::move(*outcome)};
@@ -74,9 +83,11 @@ private:
             result_.outcomes[index] = TaskFailed{std::move(outcome.error().message)};
         }
 
-        // Dependents were counted above, so zero means nothing is left to run.
-        // Tasks that never started keep their initial outcome, skipped.
+        // This task's place is free again. If nothing is active even after
+        // filling it, nothing is left to run. Tasks that never started keep
+        // their initial outcome, skipped.
         --active_;
+        start_ready_tasks();
         if (active_ == 0) {
             // Notify while holding the lock. Otherwise the waiting thread could
             // wake first and destroy this object while it is still in use.
@@ -88,14 +99,16 @@ private:
     const HandlerRegistry& handlers_;
     const std::string input_;
     ThreadPool& pool_;
+    const std::size_t max_active_;
 
     std::mutex mutex_;
     std::condition_variable all_done_;
     // Guarded by mutex_, except where run_task() says otherwise. received_[i]
     // holds the outputs delivered to task i so far.
     std::vector<std::unordered_map<TaskId, std::string>> received_;
-    WorkflowResult result_;     // guarded by mutex_
-    std::size_t active_ = 0;    // guarded by mutex_; tasks queued or running
+    std::queue<TaskIndex> ready_;    // guarded by mutex_; waiting for a place
+    WorkflowResult result_;          // guarded by mutex_
+    std::size_t active_ = 0;         // guarded by mutex_; tasks given to the pool
 };
 
 }  // namespace
@@ -103,11 +116,15 @@ private:
 std::expected<WorkflowResult, MissingHandler> execute_concurrently(const WorkflowGraph& workflow,
                                                                    const HandlerRegistry& handlers,
                                                                    std::string_view input,
-                                                                   ThreadPool& pool) {
+                                                                   ThreadPool& pool,
+                                                                   std::size_t max_active_tasks) {
+    if (max_active_tasks == 0) {
+        throw std::invalid_argument("a workflow run needs room for at least one active task");
+    }
     if (const auto checked = handlers.check(workflow); !checked) {
         return std::unexpected(checked.error());
     }
-    return Run(workflow, handlers, input, pool).wait_for_result();
+    return Run(workflow, handlers, input, pool, max_active_tasks).wait_for_result();
 }
 
 }  // namespace daee
