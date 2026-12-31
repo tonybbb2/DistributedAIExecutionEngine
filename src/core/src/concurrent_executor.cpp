@@ -15,18 +15,45 @@
 namespace daee {
 namespace {
 
+// A task waiting inside the run for a free place.
+struct ReadyTask {
+    std::size_t priority;    // higher starts first
+    std::size_t arrival;     // breaks ties: lower starts first
+    TaskIndex index;
+};
+
+// std::priority_queue puts the greatest element first, so "less" here means
+// "starts later".
+struct StartsLater {
+    bool operator()(const ReadyTask& a, const ReadyTask& b) const noexcept {
+        if (a.priority != b.priority) {
+            return a.priority < b.priority;
+        }
+        return a.arrival > b.arrival;
+    }
+};
+
+// Equal priorities leave only the arrival order, which is FIFO.
+std::vector<std::size_t> priorities(const WorkflowGraph& workflow, SchedulingPolicy policy) {
+    if (policy == SchedulingPolicy::longest_chain_first) {
+        return longest_chains(workflow);
+    }
+    return std::vector<std::size_t>(workflow.size(), 0);
+}
+
 // The shared state of one workflow run. It lives on the stack of the thread
 // that called execute_concurrently(), so it must outlive every task it starts.
 class Run {
 public:
     // Every handler the workflow names must exist, and the limit must not be zero.
     Run(const WorkflowGraph& workflow, const HandlerRegistry& handlers, std::string_view input,
-        ThreadPool& pool, std::size_t max_active)
+        ThreadPool& pool, const ExecutionOptions& options)
         : workflow_(workflow),
           handlers_(handlers),
           input_(input),
           pool_(pool),
-          max_active_(max_active),
+          max_active_(options.max_active_tasks),
+          priority_(priorities(workflow, options.policy)),
           received_(workflow.size()),
           result_{.outcomes = std::vector<TaskOutcome>(workflow.size())} {}
 
@@ -34,7 +61,7 @@ public:
         std::unique_lock lock(mutex_);
         for (TaskIndex index = 0; index < workflow_.size(); ++index) {
             if (workflow_.dependency_count(index) == 0) {
-                ready_.push(index);
+                add_ready(index);
             }
         }
         start_ready_tasks();
@@ -43,12 +70,17 @@ public:
     }
 
 private:
+    // Requires mutex_.
+    void add_ready(TaskIndex index) {
+        ready_.push({.priority = priority_[index], .arrival = arrivals_++, .index = index});
+    }
+
     // Requires mutex_. Afterwards, either the limit is reached or no task is
     // waiting. noexcept: if memory runs out here the program ends, because
     // unwinding would destroy state that running tasks still use.
     void start_ready_tasks() noexcept {
         while (active_ < max_active_ && !ready_.empty()) {
-            const TaskIndex index = ready_.front();
+            const TaskIndex index = ready_.top().index;
             ready_.pop();
             ++active_;
             pool_.submit([this, index] { run_task(index); });
@@ -75,7 +107,7 @@ private:
                 // Only the last dependency to finish sees a full set, so each
                 // task becomes ready at most once.
                 if (inputs.size() == workflow_.dependency_count(dependent)) {
-                    ready_.push(dependent);
+                    add_ready(dependent);
                 }
             }
             result_.outcomes[index] = TaskSucceeded{std::move(*outcome)};
@@ -100,15 +132,18 @@ private:
     const std::string input_;
     ThreadPool& pool_;
     const std::size_t max_active_;
+    const std::vector<std::size_t> priority_;    // indexed by TaskIndex
 
     std::mutex mutex_;
     std::condition_variable all_done_;
     // Guarded by mutex_, except where run_task() says otherwise. received_[i]
     // holds the outputs delivered to task i so far.
     std::vector<std::unordered_map<TaskId, std::string>> received_;
-    std::queue<TaskIndex> ready_;    // guarded by mutex_; waiting for a place
-    WorkflowResult result_;          // guarded by mutex_
-    std::size_t active_ = 0;         // guarded by mutex_; tasks given to the pool
+    // All guarded by mutex_.
+    std::priority_queue<ReadyTask, std::vector<ReadyTask>, StartsLater> ready_;
+    std::size_t arrivals_ = 0;    // how many tasks have become ready so far
+    std::size_t active_ = 0;      // how many tasks the pool holds
+    WorkflowResult result_;
 };
 
 }  // namespace
@@ -117,14 +152,14 @@ std::expected<WorkflowResult, MissingHandler> execute_concurrently(const Workflo
                                                                    const HandlerRegistry& handlers,
                                                                    std::string_view input,
                                                                    ThreadPool& pool,
-                                                                   std::size_t max_active_tasks) {
-    if (max_active_tasks == 0) {
+                                                                   const ExecutionOptions& options) {
+    if (options.max_active_tasks == 0) {
         throw std::invalid_argument("a workflow run needs room for at least one active task");
     }
     if (const auto checked = handlers.check(workflow); !checked) {
         return std::unexpected(checked.error());
     }
-    return Run(workflow, handlers, input, pool, max_active_tasks).wait_for_result();
+    return Run(workflow, handlers, input, pool, options).wait_for_result();
 }
 
 }  // namespace daee

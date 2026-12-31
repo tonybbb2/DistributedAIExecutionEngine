@@ -3,6 +3,7 @@ add_library(daee_core STATIC
     src/concurrent_executor.cpp
     src/handler_registry.cpp
     src/identifier.cpp
+    src/scheduling.cpp
     src/sequential_executor.cpp
     src/thread_pool.cpp
     src/version.cpp

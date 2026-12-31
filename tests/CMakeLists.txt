@@ -16,6 +16,7 @@ add_executable(daee_unit_tests
     unit/concurrent_executor_test.cpp
     unit/handler_registry_test.cpp
     unit/identifier_test.cpp
+    unit/scheduling_test.cpp
     unit/sequential_executor_test.cpp
     unit/thread_pool_test.cpp
     unit/version_test.cpp

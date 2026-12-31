@@ -1,11 +1,11 @@
 #include "daee/core/sequential_executor.hpp"
 
+#include "workflow_helpers.hpp"
+
 #include <gtest/gtest.h>
 
-#include <initializer_list>
 #include <stdexcept>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace {
@@ -14,41 +14,18 @@ using daee::execute_sequentially;
 using daee::HandlerId;
 using daee::HandlerRegistry;
 using daee::TaskContext;
-using daee::TaskDefinition;
 using daee::TaskFailed;
 using daee::TaskFailure;
-using daee::TaskHandler;
-using daee::TaskId;
 using daee::TaskOutcome;
 using daee::TaskResult;
 using daee::TaskSkipped;
 using daee::TaskSucceeded;
-using daee::WorkflowGraph;
-using daee::WorkflowId;
+using daee::test::add;
+using daee::test::id;
+using daee::test::task;
+using daee::test::workflow;
 
 using Outcomes = std::vector<TaskOutcome>;
-
-TaskId id(const std::string& text) { return TaskId::create(text).value(); }
-
-TaskDefinition task(const std::string& name, const std::string& handler,
-                    std::initializer_list<const char*> dependencies = {}) {
-    TaskDefinition result{
-        .id = id(name), .handler = HandlerId::create(handler).value(), .dependencies = {}};
-    for (const char* dependency : dependencies) {
-        result.dependencies.push_back(id(dependency));
-    }
-    return result;
-}
-
-WorkflowGraph workflow(std::vector<TaskDefinition> tasks) {
-    return WorkflowGraph::build(
-               {.id = WorkflowId::create("workflow").value(), .tasks = std::move(tasks)})
-        .value();
-}
-
-void add(HandlerRegistry& registry, const std::string& name, TaskHandler handler) {
-    ASSERT_TRUE(registry.add(HandlerId::create(name).value(), std::move(handler)));
-}
 
 TEST(SequentialExecutorTest, RunsInvestigationWorkflow) {
     HandlerRegistry handlers;

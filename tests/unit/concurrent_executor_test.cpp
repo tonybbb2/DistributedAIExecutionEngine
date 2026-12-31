@@ -1,6 +1,8 @@
 #include "daee/core/concurrent_executor.hpp"
 #include "daee/core/sequential_executor.hpp"
 
+#include "workflow_helpers.hpp"
+
 #include <gtest/gtest.h>
 
 #include <atomic>
@@ -24,43 +26,23 @@ using daee::execute_concurrently;
 using daee::execute_sequentially;
 using daee::HandlerId;
 using daee::HandlerRegistry;
+using daee::SchedulingPolicy;
 using daee::TaskContext;
 using daee::TaskDefinition;
 using daee::TaskFailed;
 using daee::TaskFailure;
-using daee::TaskHandler;
-using daee::TaskId;
 using daee::TaskOutcome;
 using daee::TaskResult;
 using daee::TaskSkipped;
 using daee::TaskSucceeded;
 using daee::ThreadPool;
 using daee::WorkflowGraph;
-using daee::WorkflowId;
+using daee::test::add;
+using daee::test::id;
+using daee::test::task;
+using daee::test::workflow;
 
 using Outcomes = std::vector<TaskOutcome>;
-
-TaskId id(const std::string& text) { return TaskId::create(text).value(); }
-
-TaskDefinition task(const std::string& name, const std::string& handler,
-                    const std::vector<std::string>& dependencies = {}) {
-    TaskDefinition result{
-        .id = id(name), .handler = HandlerId::create(handler).value(), .dependencies = {}};
-    for (const auto& dependency : dependencies) {
-        result.dependencies.push_back(id(dependency));
-    }
-    return result;
-}
-
-WorkflowGraph workflow(std::vector<TaskDefinition> tasks) {
-    return WorkflowGraph::build(
-               {.id = WorkflowId::create("workflow").value(), .tasks = std::move(tasks)})
-        .value();
-}
-
-void add(HandlerRegistry& registry, const std::string& name, TaskHandler handler) {
-    ASSERT_TRUE(registry.add(HandlerId::create(name).value(), std::move(handler)));
-}
 
 TEST(ConcurrentExecutorTest, RunsIndependentTasksAtTheSameTime) {
     std::barrier both_running(2);
@@ -199,7 +181,7 @@ TEST(ConcurrentExecutorTest, ReachesTheLimitButNeverExceedsIt) {
     const auto graph = workflow(std::move(tasks));
     ThreadPool pool(8);
 
-    const auto result = execute_concurrently(graph, handlers, "", pool, limit);
+    const auto result = execute_concurrently(graph, handlers, "", pool, {.max_active_tasks = limit});
 
     ASSERT_TRUE(result.has_value());
     EXPECT_TRUE(result->succeeded());
@@ -219,7 +201,8 @@ TEST(ConcurrentExecutorTest, LimitOfOneRunsTasksInTopologicalOrder) {
                                  task("right", "record", {"start"}), task("other", "record")});
     ThreadPool pool(4);
 
-    ASSERT_TRUE(execute_concurrently(graph, handlers, "", pool, 1).has_value());
+    ASSERT_TRUE(
+        execute_concurrently(graph, handlers, "", pool, {.max_active_tasks = 1}).has_value());
 
     EXPECT_EQ(calls, (std::vector<std::string>{"start", "other", "left", "right", "end"}));
 }
@@ -239,7 +222,7 @@ TEST(ConcurrentExecutorTest, LimitedRunLeavesThreadsForOtherRuns) {
     ThreadPool pool(2);
 
     const std::jthread caller([&] {
-        const auto result = execute_concurrently(greedy, handlers, "", pool, 1);
+        const auto result = execute_concurrently(greedy, handlers, "", pool, {.max_active_tasks = 1});
         EXPECT_TRUE(result && result->succeeded());
     });
     blocked.acquire();
@@ -257,8 +240,58 @@ TEST(ConcurrentExecutorTest, RejectsALimitOfZero) {
     const auto graph = workflow({task("a", "any")});
     ThreadPool pool(1);
 
-    EXPECT_THROW(static_cast<void>(execute_concurrently(graph, handlers, "", pool, 0)),
+    EXPECT_THROW(static_cast<void>(execute_concurrently(graph, handlers, "", pool,
+                                                        {.max_active_tasks = 0})),
                  std::invalid_argument);
+}
+
+// Three independent tasks, then a chain of three: a -> b -> c.
+WorkflowGraph singles_and_chain(const std::string& handler) {
+    return workflow({task("s1", handler), task("s2", handler), task("s3", handler),
+                     task("a", handler), task("b", handler, {"a"}), task("c", handler, {"b"})});
+}
+
+TEST(ConcurrentExecutorTest, PolicyDecidesWhichReadyTaskStartsFirst) {
+    std::vector<std::string> calls;    // not locked: the limit is one
+    HandlerRegistry handlers;
+    add(handlers, "record", [&](const TaskContext& c) -> TaskResult {
+        calls.push_back(c.task_id.value());
+        return "";
+    });
+    const auto graph = singles_and_chain("record");
+    ThreadPool pool(2);
+    const auto order = [&](SchedulingPolicy policy) {
+        calls.clear();
+        EXPECT_TRUE(execute_concurrently(graph, handlers, "", pool,
+                                         {.max_active_tasks = 1, .policy = policy}));
+        return calls;
+    };
+
+    EXPECT_EQ(order(SchedulingPolicy::fifo),
+              (std::vector<std::string>{"s1", "s2", "s3", "a", "b", "c"}));
+    // "c" ties with the single tasks and became ready after them.
+    EXPECT_EQ(order(SchedulingPolicy::longest_chain_first),
+              (std::vector<std::string>{"a", "b", "s1", "s2", "s3", "c"}));
+}
+
+TEST(ConcurrentExecutorTest, LongestChainFirstKeepsBothPlacesBusy) {
+    std::barrier both_busy(2);
+    HandlerRegistry handlers;
+    // Every task needs a partner running at the same time, so six tasks can
+    // finish only as three full pairs. FIFO leaves "b" and "c" without one.
+    add(handlers, "pair", [&](const TaskContext&) -> TaskResult {
+        both_busy.arrive_and_wait();
+        return "";
+    });
+    const auto graph = singles_and_chain("pair");
+    ThreadPool pool(2);
+
+    const auto result = execute_concurrently(
+        graph, handlers, "", pool,
+        {.max_active_tasks = 2, .policy = SchedulingPolicy::longest_chain_first});
+
+    ASSERT_TRUE(result.has_value());
+    EXPECT_TRUE(result->succeeded());
 }
 
 // Task i may depend only on earlier tasks, so there is never a cycle.
@@ -305,11 +338,14 @@ TEST(ConcurrentExecutorTest, MatchesSequentialResultsOnRandomWorkflows) {
     const std::vector<std::size_t> limits = {1, 2, 3, daee::no_task_limit};
 
     for (std::size_t round = 0; round < 400; ++round) {
-        const auto limit = limits[round % limits.size()];
+        const daee::ExecutionOptions options{
+            .max_active_tasks = limits[round % limits.size()],
+            .policy = round % 8 < 4 ? SchedulingPolicy::fifo
+                                    : SchedulingPolicy::longest_chain_first};
         const auto graph = random_workflow(random);
         const auto expected = execute_sequentially(graph, handlers, "");
         const auto expected_calls = calls.exchange(0);
-        const auto actual = execute_concurrently(graph, handlers, "", pool, limit);
+        const auto actual = execute_concurrently(graph, handlers, "", pool, options);
         const auto actual_calls = calls.exchange(0);
 
         ASSERT_TRUE(expected && actual);

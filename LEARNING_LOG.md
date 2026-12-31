@@ -14,6 +14,7 @@ Interview questions are listed without answers so they can be practised.
 - [Block 2.2: Thread pool](#block-22-thread-pool)
 - [Block 2.3: Concurrent workflow execution](#block-23-concurrent-workflow-execution)
 - [Block 2.4: Bounded concurrency](#block-24-bounded-concurrency)
+- [Block 2.5: Scheduling policies](#block-25-scheduling-policies)
 
 ---
 
@@ -53,7 +54,7 @@ GoogleTest (provides main) ─────────────────�
 
 1. The version number is written once, in [CMakeLists.txt](CMakeLists.txt#L4).
 2. CMake passes it to the core library as `DAEE_VERSION`
-   ([src/core/CMakeLists.txt](src/core/CMakeLists.txt#L23)).
+   ([src/core/CMakeLists.txt](src/core/CMakeLists.txt#L24)).
 3. `version()` returns it ([version.cpp](src/core/src/version.cpp#L8)).
 4. The test checks it ([version_test.cpp](tests/unit/version_test.cpp#L8)).
 
@@ -819,20 +820,20 @@ last baton to arrive starts the next runner.
 
 | Term | Meaning | In this project |
 |---|---|---|
-| Ready task | A task whose dependencies have all succeeded | [The check](src/core/src/concurrent_executor.cpp#L77) |
+| Ready task | A task whose dependencies have all succeeded | [The check](src/core/src/concurrent_executor.cpp#L109) |
 | Fan-out | One task makes several ready | `retrieval` starts `anomaly` and `knowledge` |
 | Fan-in | One task waits for several | `investigation` waits for both |
-| Active task | A task that is queued or running | [active_](src/core/src/concurrent_executor.cpp#L111) |
+| Active task | A task that is queued or running | [active_](src/core/src/concurrent_executor.cpp#L145) |
 | Critical path | The longest chain of dependent tasks | It limits how fast a workflow can finish |
 | Happens-before | A guarantee that one thread sees another's earlier writes | Created by locking and by submitting work |
 
 ### How it works here
 
-1. [The caller](src/core/src/concurrent_executor.cpp#L33) submits
+1. [The caller](src/core/src/concurrent_executor.cpp#L60) submits
    every task without dependencies, then sleeps.
-2. [run_task()](src/core/src/concurrent_executor.cpp#L58) calls the handler
+2. [run_task()](src/core/src/concurrent_executor.cpp#L90) calls the handler
    without holding the lock.
-3. [finish()](src/core/src/concurrent_executor.cpp#L69) takes the lock,
+3. [finish()](src/core/src/concurrent_executor.cpp#L101) takes the lock,
    delivers the output and submits any dependent that is now ready.
 4. When no task is active, nothing can become ready any more. The caller wakes up.
 
@@ -858,7 +859,7 @@ never start. They are never counted as active, so the run still ends.
 The shared state is a local object of the waiting caller. If the last worker
 unlocked first and notified afterwards, the caller could wake in between, return
 and destroy the condition variable that the worker is about to use. So the worker
-[notifies while holding the lock](src/core/src/concurrent_executor.cpp#L94).
+[notifies while holding the lock](src/core/src/concurrent_executor.cpp#L126).
 
 In the thread pool we notify after unlocking. That is safe there because the pool
 outlives its threads.
@@ -866,7 +867,7 @@ outlives its threads.
 ### Testing against a simpler version
 
 The sequential executor is easy to trust, so it serves as the expected answer.
-[One test](tests/unit/concurrent_executor_test.cpp#L281) runs 400
+[One test](tests/unit/concurrent_executor_test.cpp#L314) runs 400
 generated workflows through both and compares every outcome. This is called
 differential testing. The random seed is fixed, so a failure can be repeated.
 
@@ -916,16 +917,16 @@ wait in line. Each rider who leaves lets the next one board.
 
 | Term | Meaning | In this project |
 |---|---|---|
-| Bounded concurrency | A maximum number of things in progress at once | [max_active_tasks](src/core/include/daee/core/concurrent_executor.hpp#L34) |
+| Bounded concurrency | A maximum number of things in progress at once | [max_active_tasks](src/core/include/daee/core/concurrent_executor.hpp#L22) |
 | Permit | The right to start one task | `max_active_` minus `active_` are free |
 | Counting semaphore | A counter of permits that makes threads wait | `std::counting_semaphore`, not used in the engine |
 | Starvation | Work that never gets its turn because others take everything | What a greedy workflow could cause |
-| Compare and swap | Change an atomic only if it still has the expected value | [Used in a test](tests/unit/concurrent_executor_test.cpp#L189) |
+| Compare and swap | Change an atomic only if it still has the expected value | [Used in a test](tests/unit/concurrent_executor_test.cpp#L171) |
 
 ### How it works here
 
-1. A task whose inputs are complete joins the [ready queue](src/core/src/concurrent_executor.cpp#L109).
-2. [start_ready_tasks()](src/core/src/concurrent_executor.cpp#L49) moves
+1. A task whose inputs are complete joins the [ready queue](src/core/src/concurrent_executor.cpp#L143).
+2. [start_ready_tasks()](src/core/src/concurrent_executor.cpp#L81) moves
    tasks from there to the pool while places are free.
 3. When a task finishes, its place is freed and the function runs again.
 
@@ -978,3 +979,95 @@ threads. A shared provider limit is needed in Phase 5.
 Ten independent tasks take 1 second each. The pool has 8 threads. How long does
 the workflow take with limits of 1, 3, 5 and 20? Which setting is the bottleneck
 in each case?
+
+---
+
+## Block 2.5: Scheduling policies
+
+**Date:** 2026-12-31 · **Phase:** 2, Local concurrency
+
+### The big idea
+
+You cook with two burners. The stew takes three steps, and three side dishes take
+one step each. If you start with the sides, everyone waits for the stew at the
+end. If you start the stew first, the sides fit in around it.
+
+### Key terms
+
+| Term | Meaning | In this project |
+|---|---|---|
+| Scheduling policy | The rule that picks the next task | [SchedulingPolicy](src/core/include/daee/core/scheduling.hpp#L12) |
+| FIFO | First in, first out | The default |
+| Longest chain | The most tasks in a row that start with this one | [longest_chains()](src/core/src/scheduling.cpp#L8) |
+| Priority queue | A queue where the most important element leaves first | [ready_](src/core/src/concurrent_executor.cpp#L143) |
+| Makespan | Time from the start of the first task to the end of the last | What the policy tries to shorten |
+| Heuristic | A rule that usually helps, without a guarantee | Longest chain first |
+
+### How it works here
+
+1. Before the run, each task gets a number. With FIFO they are all 0.
+2. With longest chain first, a task without dependents gets 1. Any other task
+   gets 1 plus the largest number among its dependents.
+3. Ready tasks wait in a priority queue. The largest number starts first, and
+   equal numbers start in arrival order.
+
+Going backwards through the topological order means every dependent is finished
+before it is needed. One pass is enough.
+
+### Worked example
+
+`s1`, `s2` and `s3` are independent, and `a → b → c` is a chain. There are two
+places, and each task takes one step.
+
+| Step | FIFO | Longest chain first |
+|---|---|---|
+| 1 | `s1`, `s2` | `a`, `s1` |
+| 2 | `s3`, `a` | `b`, `s2` |
+| 3 | `b` | `s3`, `c` |
+| 4 | `c` | finished |
+
+FIFO wastes a place in steps 3 and 4, because `c` cannot run beside `b`.
+
+### Complexity
+
+| Operation | Cost |
+|---|---|
+| Calculating all numbers | O(V + E), once per run |
+| Adding or removing a ready task | O(log n) for n waiting tasks |
+
+FIFO uses the same priority queue. A plain queue would be slightly cheaper, but
+one structure means one code path to test.
+
+### Limits of this approach
+
+- Each task counts as one step. A single slow AI call can matter more than a
+  chain of quick tasks. Real durations could replace the count later.
+- Finding the best possible schedule is very hard in general (NP-hard), so
+  practical schedulers use heuristics.
+- The policy orders tasks inside one run. The pool itself is still FIFO.
+
+### C++ features used
+
+- **`std::priority_queue`** returns the *greatest* element first. Its comparison
+  therefore answers "does this one start later?"
+- **`std::views::reverse`** walks through a range backwards without copying it.
+- **Designated initializers:** `{.max_active_tasks = 3}` names the value it sets.
+
+### Common mistakes
+
+- Turning the comparison around, so the least important task leaves first.
+- Forgetting ties, which makes the order hard to predict.
+- Counting dependents instead of the length of the chain.
+- Expecting a policy to help when there is room for every ready task.
+
+### Interview questions
+
+1. Why does longest chain first often shorten a workflow? When does it not help?
+2. Why process the topological order backwards?
+3. In a system that never stops receiving work, how can priorities cause
+   starvation, and how can it be prevented?
+
+### Exercise
+
+Add a policy that starts the task with the most direct dependents first. Find a
+small workflow where it beats longest chain first, or explain why you could not.
