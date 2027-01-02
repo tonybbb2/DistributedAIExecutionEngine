@@ -7,7 +7,7 @@ Last updated: 2026-12-31
 | | |
 |---|---|
 | Current phase | Phase 2, Local concurrency: all blocks complete |
-| Last completed block | 2.7 First benchmarks (Linux build pending) |
+| Last completed block | 2.7 First benchmarks |
 | Block in progress | None |
 | Next proposed block | 3.1 Docker and Redis |
 | Approval for next block | **Not given** |
@@ -31,8 +31,8 @@ State is kept in memory only.
 |---|---|---|
 | Windows, MSVC 19.44, Debug | 76 of 76 passed | 2026-12-31 |
 | Windows, MSVC 19.44, Release | 76 of 76 passed | 2026-12-31 |
-| Linux, GCC, Debug and Release | Passed for Block 2.6; not yet run for 2.7 | 2026-12-30 |
-| Linux, GCC, ThreadSanitizer | Passed for Block 2.6; not yet run for 2.7 | 2026-12-30 |
+| Linux, GCC, Debug and Release | Passed in GitHub Actions | 2026-12-31 |
+| Linux, GCC, ThreadSanitizer | Passed in GitHub Actions | 2026-12-31 |
 
 Of the 76 tests, 70 cover the engine and 6 are concurrency experiments.
 
@@ -141,8 +141,7 @@ nlohmann/json, spdlog, redis-plus-plus, libpqxx, cpp-httplib and libcurl.
 
 | Item | Needed by |
 |---|---|
-| Push, then confirm that the benchmark program builds on Linux | Block 3.1 |
-| Enable virtualization in the BIOS (it was reported as disabled) and install Docker | Phase 3 |
+| Enable virtualization (SVM Mode) in the BIOS, still off on 2026-12-31, then install Docker | Block 3.1 |
 | Attempt the exercises and interview questions in LEARNING_LOG.md (optional) | Any time |
 
 ## Known bugs
